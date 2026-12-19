@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
-import { Home, RefreshCw, UserPlus, Users, BarChart2, LogOut, Menu, Settings } from 'lucide-react';
+import { Home, RefreshCw, UserPlus, Users, BarChart2, LogOut, Menu, Settings, ScanFace } from 'lucide-react';
 import gymLogo from '../../assets/logo gym.jpeg';
 
 export default function MasterLayout() {
@@ -46,6 +46,9 @@ export default function MasterLayout() {
                     </NavLink>
                     <NavLink to="/clients" end onClick={closeMobileMenu} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
                         <Users size={20} /> Todos los Clientes
+                    </NavLink>
+                    <NavLink to="/kiosk" onClick={closeMobileMenu} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                        <ScanFace size={20} /> Pantalla Facial
                     </NavLink>
                     
                     {(user?.role === 'ADMIN_TI' || user?.role === 'ADMIN_GYM') && (

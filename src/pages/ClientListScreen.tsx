@@ -1,9 +1,15 @@
 import { useEffect, useState, useRef } from 'react';
 import { useCustomerStore } from '../store/customerStore';
 import { useMembershipStore } from '../store/membershipStore';
-import { Edit2, X, Search, Upload, Trash2, Eye } from 'lucide-react';
+import { Edit2, X, Search, Upload, Trash2, Eye, Camera, ScanFace, CheckCircle, AlertTriangle, Loader2 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { compressImage } from '../utils/imageCompressor';
+import {
+    extractFaceDescriptorFromFile,
+    extractFaceDescriptorFromUrl,
+    serializeDescriptor,
+} from '../utils/faceRecognition';
+import WebcamCaptureModal from '../components/WebcamCaptureModal';
 
 export default function ClientListScreen() {
     const { pagedCustomers, fetchCustomersPaged, isLoading, updateCustomer } = useCustomerStore();
@@ -22,6 +28,9 @@ export default function ClientListScreen() {
     const [editStartDate, setEditStartDate] = useState('');
     const [selectedImage, setSelectedImage] = useState<File | null>(null);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
+    const [editFaceDescriptor, setEditFaceDescriptor] = useState<string | null>(null);
+    const [editFaceStatus, setEditFaceStatus] = useState<'idle' | 'analyzing' | 'ok' | 'none'>('idle');
+    const [isCameraOpen, setIsCameraOpen] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
     
@@ -53,13 +62,45 @@ export default function ClientListScreen() {
         setEditStartDate(c.currentStartDate || '');
         setImagePreview(c.profileImageUrl || null);
         setSelectedImage(null);
+        setEditFaceDescriptor(null);
+        setEditFaceStatus(c.hasFaceDescriptor ? 'ok' : 'idle');
     };
 
-    const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files[0]) {
             const file = e.target.files[0];
             setSelectedImage(file);
             setImagePreview(URL.createObjectURL(file));
+            setEditFaceDescriptor(null);
+            setEditFaceStatus('analyzing');
+            const extraction = await extractFaceDescriptorFromFile(file);
+            if (extraction.descriptor) {
+                setEditFaceDescriptor(serializeDescriptor(extraction.descriptor));
+                setEditFaceStatus('ok');
+            } else {
+                setEditFaceDescriptor(null);
+                setEditFaceStatus('none');
+            }
+        }
+    };
+
+    const handleWebcamCapture = (file: File, previewUrl: string, descriptorJson: string | null) => {
+        setSelectedImage(file);
+        setImagePreview(previewUrl);
+        setEditFaceDescriptor(descriptorJson);
+        setEditFaceStatus(descriptorJson ? 'ok' : 'none');
+    };
+
+    const handleAnalyzeExistingPhoto = async () => {
+        if (!editingCustomer?.profileImageUrl) return;
+        setEditFaceStatus('analyzing');
+        const extraction = await extractFaceDescriptorFromUrl(editingCustomer.profileImageUrl);
+        if (extraction.descriptor) {
+            setEditFaceDescriptor(serializeDescriptor(extraction.descriptor));
+            setEditFaceStatus('ok');
+        } else {
+            setEditFaceDescriptor(null);
+            setEditFaceStatus('none');
         }
     };
 
@@ -94,8 +135,9 @@ export default function ClientListScreen() {
             
         const hasDateChanged = editStartDate !== (editingCustomer.currentStartDate || '');
         const hasImageChanged = selectedImage !== null;
+        const hasFaceChanged = editFaceDescriptor !== null;
 
-        if (!hasDataChanged && !hasDateChanged && !hasImageChanged) {
+        if (!hasDataChanged && !hasDateChanged && !hasImageChanged && !hasFaceChanged) {
             return setEditingCustomer(null); // No changes made
         }
 
@@ -104,8 +146,8 @@ export default function ClientListScreen() {
 
         if (selectedImage) {
             try {
-                // Resize to max 400px and 60% quality to save Cloudinary space
-                const compressedImage = await compressImage(selectedImage, 400, 0.6);
+                // Resize to max 640px and 82% quality so photos stay sharp for facial recognition
+                const compressedImage = await compressImage(selectedImage, 640, 0.82);
                 const formData = new FormData();
                 formData.append("file", compressedImage);
                 const imgRes = await apiClient.post<{success: boolean, data: {url: string}}>("/users/upload-image", formData, {
@@ -123,13 +165,14 @@ export default function ClientListScreen() {
         }
 
         let customerUpdated = true;
-        if (hasDataChanged || hasImageChanged) {
+        if (hasDataChanged || hasImageChanged || hasFaceChanged) {
             customerUpdated = await updateCustomer(editingCustomer.id, {
                 fullName: editName,
                 documentId: editDoc,
                 email: editEmail,
                 birthDate: editBirthDate || undefined,
-                profileImageUrl: finalImageUrl || undefined
+                profileImageUrl: finalImageUrl || undefined,
+                faceDescriptor: editFaceDescriptor || undefined
             });
         }
 
@@ -220,13 +263,36 @@ export default function ClientListScreen() {
                                 displayedCustomers.map(c => (
                                     <tr key={c.id}>
                                         <td>
-                                            <img 
-                                                src={c?.profileImageUrl || `https://ui-avatars.com/api/?name=${encodeURIComponent(c?.fullName || 'Cliente')}&background=d62020&color=fff`} 
-                                                alt={c?.fullName || 'Cliente'} 
-                                                className="client-avatar"
-                                                style={{margin:0, width:'40px', height:'40px'}}
-                                                onError={(e) => { (e.target as HTMLImageElement).src = `https://ui-avatars.com/api/?name=C&background=d62020&color=fff`; }}
-                                            />
+                                            <div style={{position: 'relative', display: 'inline-block'}}>
+                                                <img 
+                                                    src={c?.profileImageUrl || `https://ui-avatars.com/api/?name=${encodeURIComponent(c?.fullName || 'Cliente')}&background=d62020&color=fff`} 
+                                                    alt={c?.fullName || 'Cliente'} 
+                                                    className="client-avatar"
+                                                    style={{margin:0, width:'40px', height:'40px'}}
+                                                    onError={(e) => { (e.target as HTMLImageElement).src = `https://ui-avatars.com/api/?name=C&background=d62020&color=fff`; }}
+                                                />
+                                                {c?.hasFaceDescriptor && (
+                                                    <span
+                                                        title="Rostro registrado para reconocimiento facial"
+                                                        style={{
+                                                            position: 'absolute',
+                                                            right: '-4px',
+                                                            bottom: '-4px',
+                                                            width: '18px',
+                                                            height: '18px',
+                                                            borderRadius: '50%',
+                                                            backgroundColor: '#16a34a',
+                                                            color: '#fff',
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'center',
+                                                            border: '2px solid #fff'
+                                                        }}
+                                                    >
+                                                        <ScanFace size={11} />
+                                                    </span>
+                                                )}
+                                            </div>
                                         </td>
                                         <td style={{fontWeight: '500'}}>{c?.fullName || '—'}</td>
                                         <td className="text-muted">{c?.documentId || '—'}</td>
@@ -284,24 +350,56 @@ export default function ClientListScreen() {
                     backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1000,
                     display: 'flex', alignItems: 'center', justifyContent: 'center'
                 }}>
-                    <div className="card" style={{width: '90%', maxWidth: '400px', margin: 0}}>
-                        <div className="flex-between" style={{marginBottom: '16px'}}>
-                            <h3 style={{margin: 0}}>Editar Cliente</h3>
+                    <div className="card" style={{width: '90%', maxWidth: '440px', margin: 0, maxHeight: '92vh', overflowY: 'auto'}}>
+                        <div className="flex-between" style={{marginBottom: '12px'}}>
+                            <div>
+                                <h3 style={{margin: 0}}>Editar Cliente</h3>
+                                {editingCustomer.pinZkteco && (
+                                    <span style={{fontSize: '0.78rem', color: 'var(--text-muted)'}}>PIN Biométrico: #{editingCustomer.pinZkteco}</span>
+                                )}
+                            </div>
                             <button className="btn-outline" style={{border: 'none', padding: '4px'}} onClick={() => setEditingCustomer(null)}>
                                 <X size={20} />
                             </button>
                         </div>
 
-                        <div style={{textAlign: 'center', marginBottom: '20px', cursor: 'pointer'}} onClick={() => fileInputRef.current?.click()}>
+                        <div style={{textAlign: 'center', marginBottom: '16px'}}>
                             {imagePreview ? (
-                                <img src={imagePreview} alt="Preview" style={{width: '100px', height: '100px', borderRadius: '50%', objectFit: 'cover', border: '2px solid var(--border-color)'}} />
+                                <img src={imagePreview} alt="Preview" style={{width: '104px', height: '104px', borderRadius: '50%', objectFit: 'cover', border: editFaceStatus === 'ok' ? '3px solid #16a34a' : '2px solid var(--border-color)'}} />
                             ) : (
-                                <div style={{width: '100px', height: '100px', margin: '0 auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', border: '2px dashed var(--border-color)', borderRadius: '50%'}}>
+                                <div style={{width: '104px', height: '104px', margin: '0 auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', border: '2px dashed var(--border-color)', borderRadius: '50%'}}>
                                     <Upload size={24} style={{color: 'var(--text-muted)', marginBottom: '4px'}} />
                                 </div>
                             )}
                             <input type="file" ref={fileInputRef} style={{display: 'none'}} accept="image/*" onChange={handleImageChange} />
-                            <div style={{fontSize: '0.8rem', color: 'var(--primary-color)', marginTop: '8px', fontWeight: 500}}>Cambiar Foto</div>
+                            <div style={{display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '10px', flexWrap: 'wrap'}}>
+                                <button type="button" className="btn-primary" style={{padding: '6px 12px', fontSize: '0.82rem', gap: '5px'}} onClick={() => setIsCameraOpen(true)}>
+                                    <Camera size={14} /> Tomar con Cámara
+                                </button>
+                                <button type="button" className="btn-outline" style={{padding: '6px 12px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '5px'}} onClick={() => fileInputRef.current?.click()}>
+                                    <Upload size={14} /> Subir Foto
+                                </button>
+                                {editingCustomer.profileImageUrl && !editingCustomer.hasFaceDescriptor && !selectedImage && editFaceStatus !== 'ok' && (
+                                    <button type="button" className="btn-outline" style={{padding: '6px 12px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '5px', borderColor: '#16a34a', color: '#16a34a'}} onClick={handleAnalyzeExistingPhoto}>
+                                        <ScanFace size={14} /> Activar Facial
+                                    </button>
+                                )}
+                            </div>
+                            {editFaceStatus === 'analyzing' && (
+                                <div style={{marginTop: '8px', fontSize: '0.78rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '5px'}}>
+                                    <Loader2 size={13} className="spin-icon" /> Analizando rostro...
+                                </div>
+                            )}
+                            {editFaceStatus === 'ok' && (
+                                <div style={{marginTop: '8px', fontSize: '0.78rem', color: '#166534', backgroundColor: '#dcfce7', padding: '4px 10px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center', gap: '5px'}}>
+                                    <CheckCircle size={13} /> Reconocimiento facial activo
+                                </div>
+                            )}
+                            {editFaceStatus === 'none' && (
+                                <div style={{marginTop: '8px', fontSize: '0.78rem', color: '#92400e', backgroundColor: '#fef3c7', padding: '4px 10px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center', gap: '5px'}}>
+                                    <AlertTriangle size={13} /> No se detectó un rostro claro — intenta otra foto
+                                </div>
+                            )}
                         </div>
                         
                         <label style={{display: 'block', marginBottom: '4px', fontSize: '0.9rem'}}>Nombre Completo *</label>
@@ -442,6 +540,12 @@ export default function ClientListScreen() {
                     </div>
                 </div>
             )}
+            <WebcamCaptureModal
+                isOpen={isCameraOpen}
+                onClose={() => setIsCameraOpen(false)}
+                onCapture={handleWebcamCapture}
+                title={`Actualizar Rostro — ${editingCustomer?.fullName || ''}`}
+            />
         </div>
     );
 }

@@ -11,6 +11,7 @@ import ClientListScreen from './pages/ClientListScreen';
 import MembershipPOSScreen from './pages/MembershipPOSScreen';
 import AnalyticsScreen from './pages/AnalyticsScreen';
 import AdminSettingsScreen from './pages/AdminSettingsScreen';
+import FacialKioskScreen from './pages/FacialKioskScreen';
 
 const PrivateRoute = ({ children, roles }: { children: JSX.Element, roles?: string[] }) => {
     const { user, checkAuth } = useAuthStore();
@@ -19,6 +20,28 @@ const PrivateRoute = ({ children, roles }: { children: JSX.Element, roles?: stri
     if (!user) return <Navigate to="/login" replace />;
     if (roles && !roles.includes(user.role)) return <Navigate to="/dashboard" replace />;
     
+    return children;
+};
+
+const KioskRoute = ({ children }: { children: JSX.Element }) => {
+    const { user, checkAuth } = useAuthStore();
+    useEffect(() => { checkAuth(); }, [checkAuth]);
+
+    // Allow linking a dedicated reception PC via /kiosk?key=gymk_...
+    const params = new URLSearchParams(window.location.search);
+    const keyFromUrl = params.get('key');
+    if (keyFromUrl && keyFromUrl.trim()) {
+        localStorage.setItem('gym_kiosk_key', keyFromUrl.trim());
+        window.history.replaceState({}, '', '/kiosk');
+    }
+
+    const hasKioskKey = !!localStorage.getItem('gym_kiosk_key');
+    const hasJwt = !!localStorage.getItem('gym_jwt');
+
+    if (!user && !hasJwt && !hasKioskKey) {
+        return <Navigate to="/login" replace />;
+    }
+
     return children;
 };
 
@@ -33,6 +56,12 @@ function App() {
     <BrowserRouter>
         <Routes>
             <Route path="/login" element={<LoginScreen />} />
+
+            <Route path="/kiosk" element={
+                <KioskRoute>
+                    <FacialKioskScreen />
+                </KioskRoute>
+            } />
             
             <Route path="/" element={
                 <PrivateRoute>

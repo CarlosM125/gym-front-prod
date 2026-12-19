@@ -2,9 +2,11 @@ import { useState, useRef, useEffect } from 'react';
 import { useCustomerStore } from '../store/customerStore';
 import { useBranchStore } from '../store/branchStore';
 import { useMembershipStore } from '../store/membershipStore';
-import { Upload, User, Mail, Calendar } from 'lucide-react';
+import { Upload, User, Mail, Calendar, Camera, CheckCircle, AlertTriangle, Loader2 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { compressImage } from '../utils/imageCompressor';
+import { extractFaceDescriptorFromFile, serializeDescriptor } from '../utils/faceRecognition';
+import WebcamCaptureModal from '../components/WebcamCaptureModal';
 import { useNavigate } from 'react-router-dom';
 
 export default function ClientRegistryScreen() {
@@ -16,6 +18,9 @@ export default function ClientRegistryScreen() {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [selectedImage, setSelectedImage] = useState<File | null>(null);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
+    const [faceDescriptor, setFaceDescriptor] = useState<string | null>(null);
+    const [faceStatus, setFaceStatus] = useState<'idle' | 'analyzing' | 'ok' | 'none'>('idle');
+    const [isCameraOpen, setIsCameraOpen] = useState(false);
 
     const [docId, setDocId] = useState("");
     const [fullName, setFullName] = useState("");
@@ -32,12 +37,29 @@ export default function ClientRegistryScreen() {
         fetchPlans();
     }, [fetchBranches, fetchPlans]);
 
-    const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files[0]) {
             const file = e.target.files[0];
             setSelectedImage(file);
             setImagePreview(URL.createObjectURL(file));
+            setFaceDescriptor(null);
+            setFaceStatus('analyzing');
+            const extraction = await extractFaceDescriptorFromFile(file);
+            if (extraction.descriptor) {
+                setFaceDescriptor(serializeDescriptor(extraction.descriptor));
+                setFaceStatus('ok');
+            } else {
+                setFaceDescriptor(null);
+                setFaceStatus('none');
+            }
         }
+    };
+
+    const handleWebcamCapture = (file: File, previewUrl: string, descriptorJson: string | null) => {
+        setSelectedImage(file);
+        setImagePreview(previewUrl);
+        setFaceDescriptor(descriptorJson);
+        setFaceStatus(descriptorJson ? 'ok' : 'none');
     };
 
     const handleRegister = async () => {
@@ -49,8 +71,8 @@ export default function ClientRegistryScreen() {
         let finalImageUrl = "";
         if (selectedImage) {
             try {
-                // Resize to max 400px and 60% quality to save Cloudinary space
-                const compressedImage = await compressImage(selectedImage, 400, 0.6);
+                // Resize to max 640px and 82% quality so photos stay sharp for facial recognition
+                const compressedImage = await compressImage(selectedImage, 640, 0.82);
                 const formData = new FormData();
                 formData.append("file", compressedImage);
                 const imgRes = await apiClient.post<{success: boolean, data: {url: string}}>("/users/upload-image", formData, {
@@ -75,6 +97,7 @@ export default function ClientRegistryScreen() {
             birthDate: birthDate || undefined,
             homeBranchId: branchId ? Number(branchId) : undefined,
             profileImageUrl: finalImageUrl || undefined,
+            faceDescriptor: faceDescriptor || undefined,
             consentGiven
         });
 
@@ -109,16 +132,41 @@ export default function ClientRegistryScreen() {
                 <div>
                     <h3 style={{marginBottom: '10px'}}>Datos del Cliente</h3>
                     
-                    <div className="card" style={{textAlign: 'center', marginBottom: '20px', cursor: 'pointer'}} onClick={() => fileInputRef.current?.click()}>
+                    <div className="card" style={{textAlign: 'center', marginBottom: '20px'}}>
                         {imagePreview ? (
-                            <img src={imagePreview} alt="Preview" style={{width: '120px', height: '120px', borderRadius: '50%', objectFit: 'cover'}} />
+                            <img src={imagePreview} alt="Preview" style={{width: '128px', height: '128px', borderRadius: '50%', objectFit: 'cover', border: faceStatus === 'ok' ? '3px solid #16a34a' : '2px solid var(--border-color)'}} />
                         ) : (
-                            <div style={{padding: '20px', border: '2px dashed var(--border-color)', borderRadius: '8px'}}>
-                                <Upload size={32} style={{margin: '0 auto 10px', color: 'var(--text-muted)', display: 'block'}} />
-                                <span className="text-muted">Click para subir imagen</span>
+                            <div style={{padding: '20px', border: '2px dashed var(--border-color)', borderRadius: '8px', cursor: 'pointer'}} onClick={() => setIsCameraOpen(true)}>
+                                <Camera size={32} style={{margin: '0 auto 8px', color: 'var(--primary-color)', display: 'block'}} />
+                                <span className="text-muted">Captura el rostro o sube una foto frontal</span>
                             </div>
                         )}
                         <input type="file" ref={fileInputRef} style={{display: 'none'}} accept="image/*" onChange={handleImageChange} />
+
+                        <div style={{display: 'flex', justifyContent: 'center', gap: '10px', marginTop: '12px', flexWrap: 'wrap'}}>
+                            <button type="button" className="btn-primary" style={{padding: '8px 14px', fontSize: '0.88rem', gap: '6px'}} onClick={() => setIsCameraOpen(true)}>
+                                <Camera size={16} /> Tomar con Cámara
+                            </button>
+                            <button type="button" className="btn-outline" style={{padding: '8px 14px', fontSize: '0.88rem', display: 'inline-flex', alignItems: 'center', gap: '6px'}} onClick={() => fileInputRef.current?.click()}>
+                                <Upload size={16} /> Subir Archivo
+                            </button>
+                        </div>
+
+                        {faceStatus === 'analyzing' && (
+                            <div style={{marginTop: '10px', fontSize: '0.82rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px'}}>
+                                <Loader2 size={14} className="spin-icon" /> Analizando rostro para reconocimiento facial...
+                            </div>
+                        )}
+                        {faceStatus === 'ok' && (
+                            <div style={{marginTop: '10px', fontSize: '0.82rem', color: '#166534', backgroundColor: '#dcfce7', padding: '6px 10px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center', gap: '6px'}}>
+                                <CheckCircle size={14} /> Rostro detectado y listo para reconocimiento facial
+                            </div>
+                        )}
+                        {faceStatus === 'none' && (
+                            <div style={{marginTop: '10px', fontSize: '0.82rem', color: '#92400e', backgroundColor: '#fef3c7', padding: '6px 10px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center', gap: '6px'}}>
+                                <AlertTriangle size={14} /> No se detectó un rostro claro — intenta otra foto de frente
+                            </div>
+                        )}
                     </div>
 
                     <div style={{position: 'relative', marginBottom: '16px'}}>
@@ -169,7 +217,7 @@ export default function ClientRegistryScreen() {
 
                     <h3 style={{marginBottom: '10px'}}>Elegir Plan *</h3>
                     <div style={{display: 'flex', flexDirection: 'column', gap: '10px'}}>
-                        {plans.map(p => (
+                        {plans.filter(p => p.isActive !== false).map(p => (
                             <div 
                                 key={p.id} 
                                 className="card flex-between" 
@@ -202,7 +250,7 @@ export default function ClientRegistryScreen() {
                     style={{marginTop: '4px'}}
                 />
                 <label htmlFor="consent" style={{fontSize: '0.9rem', color: 'var(--text-muted)'}}>
-                    El cliente acepta la política de tratamiento de datos personales y uso de imagen para la gestión interna del gimnasio según la Ley Orgánica de Protección de Datos Personales (LOPDP). *
+                    El cliente acepta la política de tratamiento de datos personales, uso de imagen y datos biométricos (reconocimiento facial) para verificación de membresía en el gimnasio según la Ley Orgánica de Protección de Datos Personales (LOPDP). *
                 </label>
             </div>
 
@@ -217,6 +265,12 @@ export default function ClientRegistryScreen() {
                     {isSubmitting || isLoading ? 'Guardando...' : 'Crear Membresía y Cliente'}
                 </button>
             </div>
+            <WebcamCaptureModal
+                isOpen={isCameraOpen}
+                onClose={() => setIsCameraOpen(false)}
+                onCapture={handleWebcamCapture}
+                title="Registrar Rostro del Cliente"
+            />
         </div>
     );
 }

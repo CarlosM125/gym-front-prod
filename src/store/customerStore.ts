@@ -11,6 +11,8 @@ export interface Customer {
     birthDate?: string;
     pinZkteco: number;
     profileImageUrl?: string;
+    faceDescriptor?: string;
+    hasFaceDescriptor?: boolean;
     status: string;
     homeBranchId: number | null;
     homeBranchName?: string;

@@ -13,6 +13,10 @@ apiClient.interceptors.request.use((config) => {
     if (token) {
         config.headers.Authorization = `Bearer ${token}`;
     }
+    const kioskKey = localStorage.getItem('gym_kiosk_key');
+    if (kioskKey) {
+        config.headers['X-Kiosk-Key'] = kioskKey;
+    }
     // Prevenir caché de navegador para las llamadas GET (ej. lista de clientes después de renovar)
     config.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
     config.headers['Pragma'] = 'no-cache';
