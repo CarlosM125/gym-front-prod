@@ -184,10 +184,14 @@ export default function ClientRegistryScreen() {
                         <input className="form-input" style={{paddingLeft: '40px', margin:0}} placeholder="Email (Opcional)" value={email} onChange={e=>setEmail(e.target.value)} />
                     </div>
 
-                    <div style={{position: 'relative', marginBottom: '16px'}}>
-                        <Calendar size={18} style={{position:'absolute', left:'12px', top:'14px', color:'var(--text-muted)'}}/>
-                        <input className="form-input" type="date" style={{paddingLeft: '40px', margin:0}} title="Fecha de Nacimiento" value={birthDate} onChange={e=>setBirthDate(e.target.value)} />
-                        {!birthDate && <span style={{position:'absolute', left:'40px', top:'13px', color:'var(--text-muted)', pointerEvents:'none'}}>Fecha de Nac. (Opcional)</span>}
+                    <div style={{marginBottom: '16px'}}>
+                        <label style={{display: 'block', marginBottom: '6px', fontSize: '0.88rem', fontWeight: '500', color: 'var(--text-muted)'}}>
+                            Fecha de Nacimiento (Opcional)
+                        </label>
+                        <div style={{position: 'relative'}}>
+                            <Calendar size={18} style={{position:'absolute', left:'12px', top:'14px', color:'var(--text-muted)'}}/>
+                            <input className="form-input" type="date" style={{paddingLeft: '40px', margin:0}} title="Fecha de Nacimiento" value={birthDate} onChange={e=>setBirthDate(e.target.value)} />
+                        </div>
                     </div>
 
                     <select className="form-input" value={branchId} onChange={e=>setBranchId(e.target.value)} required>
