@@ -79,6 +79,7 @@ export async function loadFaceModels(mode: 'live' | 'full' = 'live'): Promise<vo
                     await Promise.all([
                         faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
                         faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODEL_URL),
+                        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
                         faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
                     ]);
 
@@ -89,7 +90,7 @@ export async function loadFaceModels(mode: 'live' | 'full' = 'live'): Promise<vo
                         dummy.height = 160;
                         await faceapi
                             .detectSingleFace(dummy, new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.9 }))
-                            .withFaceLandmarks(true)
+                            .withFaceLandmarks(false)
                             .withFaceDescriptor();
                     } catch {
                         // ignore warmup errors
@@ -163,20 +164,35 @@ export function euclideanDistance(a: Float32Array, b: Float32Array): number {
 export function findBestFaceMatch(
     probe: Float32Array,
     gallery: EnrolledGalleryEntry[],
-    threshold = 0.5
-): { entry: EnrolledGalleryEntry; distance: number } | null {
+    threshold = 0.42,
+    minMargin = 0.035
+): { entry: EnrolledGalleryEntry; distance: number; margin: number } | null {
     let bestEntry: EnrolledGalleryEntry | null = null;
-    let bestDistance = threshold;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    let secondBestDistance = Number.POSITIVE_INFINITY;
 
     for (let i = 0; i < gallery.length; i++) {
         const dist = euclideanDistance(probe, gallery[i].descriptor);
         if (dist < bestDistance) {
+            secondBestDistance = bestDistance;
             bestDistance = dist;
             bestEntry = gallery[i];
+        } else if (dist < secondBestDistance) {
+            secondBestDistance = dist;
         }
     }
 
-    return bestEntry ? { entry: bestEntry, distance: bestDistance } : null;
+    if (!bestEntry || bestDistance >= threshold) {
+        return null;
+    }
+
+    const margin = secondBestDistance - bestDistance;
+    // If multiple people are enrolled and the top 2 candidates are too close, reject ambiguous match
+    if (gallery.length > 1 && margin < minMargin) {
+        return null;
+    }
+
+    return { entry: bestEntry, distance: bestDistance, margin };
 }
 
 function getScaledVideoCanvas(video: HTMLVideoElement, maxWidth = 480): { canvas: HTMLCanvasElement; scaleX: number; scaleY: number } {
@@ -225,9 +241,8 @@ export async function detectFaceBoxOnly(video: HTMLVideoElement): Promise<{ scor
 }
 
 /**
- * Real-time live video face recognition.
- * Default (highPrecision = false): TinyFaceDetector(224) + TinyLandmark68 + FaceRecognitionNet on 480px canvas (~100-180ms).
- * High precision (highPrecision = true): SSD MobileNet + Full Landmark68 + FaceRecognitionNet.
+ * Real-time / on-demand video face recognition.
+ * Uses full 68-point facial landmark alignment for higher accuracy and fewer false positives.
  */
 export async function detectFaceFromVideo(
     video: HTMLVideoElement,
@@ -248,12 +263,12 @@ export async function detectFaceFromVideo(
     const { canvas, scaleX, scaleY } = getScaledVideoCanvas(video, highPrecision ? 640 : 480);
 
     const options = highPrecision
-        ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5 })
-        : new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.45 });
+        ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.6 })
+        : new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.58 });
 
     const detection = await faceapi
         .detectSingleFace(canvas, options)
-        .withFaceLandmarks(!highPrecision)
+        .withFaceLandmarks(false)
         .withFaceDescriptor();
 
     const elapsedMs = Math.round(performance.now() - start);

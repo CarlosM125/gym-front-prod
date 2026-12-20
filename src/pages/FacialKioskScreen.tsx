@@ -81,22 +81,26 @@ interface AccessLogItem {
 }
 
 interface KioskSettings {
+    settingsVersion: number;
     warningDays: number;
     displaySeconds: number;
     matchThreshold: number;
     soundEnabled: boolean;
     mirrorVideo: boolean;
     highPrecisionMode: boolean;
+    autoScan: boolean;
     cameraId: string;
 }
 
 const DEFAULT_SETTINGS: KioskSettings = {
+    settingsVersion: 2,
     warningDays: 5,
     displaySeconds: 5,
-    matchThreshold: 0.5,
+    matchThreshold: 0.42,
     soundEnabled: true,
     mirrorVideo: true,
     highPrecisionMode: false,
+    autoScan: false,
     cameraId: '',
 };
 
@@ -104,7 +108,22 @@ function loadSettings(): KioskSettings {
     try {
         const raw = localStorage.getItem('gym_kiosk_settings');
         if (raw) {
-            return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+            const parsed = JSON.parse(raw);
+            // Migrate older saved settings (v1 had permissive 0.50 threshold & continuous scanning)
+            if (!parsed.settingsVersion || parsed.settingsVersion < 2) {
+                return {
+                    ...DEFAULT_SETTINGS,
+                    warningDays: parsed.warningDays ?? DEFAULT_SETTINGS.warningDays,
+                    displaySeconds: parsed.displaySeconds ?? DEFAULT_SETTINGS.displaySeconds,
+                    soundEnabled: parsed.soundEnabled ?? DEFAULT_SETTINGS.soundEnabled,
+                    mirrorVideo: parsed.mirrorVideo ?? DEFAULT_SETTINGS.mirrorVideo,
+                    cameraId: parsed.cameraId ?? (localStorage.getItem('gym_preferred_camera') || ''),
+                    matchThreshold: DEFAULT_SETTINGS.matchThreshold,
+                    autoScan: false,
+                    settingsVersion: 2,
+                };
+            }
+            return { ...DEFAULT_SETTINGS, ...parsed };
         }
     } catch {
         // ignore storage errors
@@ -215,6 +234,9 @@ export default function FacialKioskScreen() {
     const [resultKey, setResultKey] = useState(0);
     const [nowClock, setNowClock] = useState(() => new Date());
     const [lastScanMs, setLastScanMs] = useState<number | null>(null);
+    const [isScanning, setIsScanning] = useState(false);
+    const [scanNotice, setScanNotice] = useState<string | null>(null);
+    const scanTimeoutRef = useRef<number | null>(null);
 
     // Modals
     const [showSettings, setShowSettings] = useState(false);
@@ -395,13 +417,14 @@ export default function FacialKioskScreen() {
         // 2. Check version on mount (skips full download if local cache is already up to date!)
         fetchGalleryAndLogs(false);
 
-        // 3. Lightweight version poll every 4 minutes (only downloads faces when something changed)
-        const refreshInterval = window.setInterval(() => fetchGalleryAndLogs(false), 4 * 60 * 1000);
+        // 3. Lightweight version poll every 5 minutes (keeps Render awake <15min & only downloads faces when something changed)
+        const refreshInterval = window.setInterval(() => fetchGalleryAndLogs(false), 5 * 60 * 1000);
 
         return () => {
             active = false;
             window.clearInterval(refreshInterval);
             if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+            if (scanTimeoutRef.current) window.clearTimeout(scanTimeoutRef.current);
         };
     }, [applyGalleryItems, fetchGalleryAndLogs]);
 
@@ -587,11 +610,70 @@ export default function FacialKioskScreen() {
         []
     );
 
-    // Continuous detection loop (pauses when any modal is open)
+    const stopManualScan = useCallback(() => {
+        setIsScanning(false);
+        streakRef.current = { id: null, count: 0 };
+        if (scanTimeoutRef.current) {
+            window.clearTimeout(scanTimeoutRef.current);
+            scanTimeoutRef.current = null;
+        }
+    }, []);
+
+    const startManualScan = useCallback(() => {
+        if (!modelsReady || cameraError) return;
+        if (resetTimerRef.current) {
+            window.clearTimeout(resetTimerRef.current);
+            resetTimerRef.current = null;
+        }
+        setActiveResult(null);
+        setScanNotice(null);
+        streakRef.current = { id: null, count: 0 };
+        setIsScanning(true);
+
+        if (scanTimeoutRef.current) {
+            window.clearTimeout(scanTimeoutRef.current);
+        }
+        scanTimeoutRef.current = window.setTimeout(() => {
+            setIsScanning(false);
+            streakRef.current = { id: null, count: 0 };
+            setScanNotice('No se detectó un rostro claro. Acércate a la cámara y vuelve a presionar Escanear.');
+        }, 4500);
+    }, [modelsReady, cameraError]);
+
+    // Detection loop: runs ONLY when user pressed "Escanear Rostro" (or when autoScan is enabled in Settings)
     const isModalOpen = showSettings || showEnrollModal || showManualModal || showBatchModal;
+    const shouldRunScanLoop = modelsReady && !cameraError && !isModalOpen && (settings.autoScan || isScanning);
+
+    // Stop any active manual scan if a modal opens
+    useEffect(() => {
+        if (isModalOpen && isScanning) {
+            stopManualScan();
+        }
+    }, [isModalOpen, isScanning, stopManualScan]);
+
+    // Spacebar / Enter shortcut to trigger scan cleanly from keyboard
+    useEffect(() => {
+        if (isModalOpen || settings.autoScan) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+                return;
+            }
+            if (e.code === 'Space' || e.code === 'Enter') {
+                e.preventDefault();
+                if (isScanning) {
+                    stopManualScan();
+                } else {
+                    startManualScan();
+                }
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isModalOpen, settings.autoScan, isScanning, startManualScan, stopManualScan]);
 
     useEffect(() => {
-        if (!modelsReady || cameraError || isModalOpen) {
+        if (!shouldRunScanLoop) {
             drawOverlayBox(null, '#fff');
             return;
         }
@@ -602,7 +684,7 @@ export default function FacialKioskScreen() {
         const scanLoop = async () => {
             if (cancelled) return;
             const video = videoRef.current;
-            let nextDelay = 70;
+            let nextDelay = 60;
 
             if (video && video.readyState >= 2 && video.videoWidth > 0) {
                 try {
@@ -617,17 +699,18 @@ export default function FacialKioskScreen() {
                         nextDelay = 40;
                         setLastScanMs(detection.elapsedMs);
 
-                        // Ignore distant background passers-by (< 14% of video width)
-                        const isCloseEnough = detection.box.width >= video.videoWidth * 0.14;
+                        // Require face to be reasonably close (>= 16% of video width) for reliable accuracy
+                        const isCloseEnough = detection.box.width >= video.videoWidth * 0.16;
                         if (!isCloseEnough) {
                             streakRef.current = { id: null, count: 0 };
-                            drawOverlayBox(detection.box, 'rgba(255,255,255,0.45)', 'Acércate un poco');
+                            drawOverlayBox(detection.box, 'rgba(255,255,255,0.55)', 'Acércate un poco más');
                         } else {
                             const threshold = settingsRef.current.matchThreshold;
                             const match = findBestFaceMatch(
                                 detection.descriptor,
                                 galleryRef.current,
-                                threshold
+                                threshold,
+                                0.035
                             );
 
                             if (match) {
@@ -636,7 +719,6 @@ export default function FacialKioskScreen() {
                                 const lastTriggered = cooldownMapRef.current.get(matchedId) || 0;
                                 const cooldownMs = (settingsRef.current.displaySeconds + 3) * 1000;
 
-                                // Pick live color for face box
                                 const optimistic = computeLocalOptimisticResult(
                                     match.entry,
                                     settingsRef.current.warningDays,
@@ -657,16 +739,24 @@ export default function FacialKioskScreen() {
                                     streakRef.current = { id: matchedId, count: 1 };
                                 }
 
-                                // Instant 1-frame trigger on strong match; 2 frames only for borderline matches
-                                const isStrongMatch = match.distance <= threshold - 0.05;
-                                const requiredFrames = isStrongMatch ? 1 : 2;
+                                // Require 2 consecutive matching frames (or 1 ultra-strong match <= threshold - 0.06)
+                                const isUltraStrongMatch = match.distance <= threshold - 0.06;
+                                const requiredFrames = isUltraStrongMatch ? 1 : 2;
+                                const isManualMode = !settingsRef.current.autoScan;
 
-                                if (streakRef.current.count >= requiredFrames && now - lastTriggered > cooldownMs) {
+                                if (
+                                    streakRef.current.count >= requiredFrames &&
+                                    (isManualMode || now - lastTriggered > cooldownMs)
+                                ) {
                                     cooldownMapRef.current.set(matchedId, now);
+                                    if (isManualMode) {
+                                        stopManualScan();
+                                    }
                                     verifyCustomerLive(match.entry, match.distance);
+                                    if (isManualMode) return;
                                 }
                             } else {
-                                drawOverlayBox(detection.box, '#94a3b8', 'Verificando...');
+                                drawOverlayBox(detection.box, '#94a3b8', 'Analizando...');
                                 if (streakRef.current.id === 'UNKNOWN') {
                                     streakRef.current.count += 1;
                                 } else {
@@ -674,18 +764,23 @@ export default function FacialKioskScreen() {
                                 }
 
                                 const now = Date.now();
+                                const isManualMode = !settingsRef.current.autoScan;
                                 if (
                                     streakRef.current.count >= 3 &&
-                                    now - lastUnknownTimeRef.current > (settingsRef.current.displaySeconds + 2) * 1000
+                                    (isManualMode || now - lastUnknownTimeRef.current > (settingsRef.current.displaySeconds + 2) * 1000)
                                 ) {
                                     lastUnknownTimeRef.current = now;
+                                    if (isManualMode) {
+                                        stopManualScan();
+                                    }
                                     displayResult(
                                         {
                                             accessStatus: 'NOT_FOUND',
-                                            message: 'Rostro no registrado en el sistema — Acércate a recepción',
+                                            message: 'Rostro no reconocido con suficiente certeza — Acércate a recepción',
                                         },
                                         true
                                     );
+                                    if (isManualMode) return;
                                 }
                             }
                         }
@@ -700,13 +795,13 @@ export default function FacialKioskScreen() {
             }
         };
 
-        loopTimer = window.setTimeout(scanLoop, 80);
+        loopTimer = window.setTimeout(scanLoop, 50);
 
         return () => {
             cancelled = true;
             window.clearTimeout(loopTimer);
         };
-    }, [modelsReady, cameraError, isModalOpen, drawOverlayBox, verifyCustomerLive, displayResult]);
+    }, [shouldRunScanLoop, drawOverlayBox, verifyCustomerLive, displayResult, stopManualScan]);
 
     // Search customers inside Quick Enroll modal
     useEffect(() => {
@@ -999,7 +1094,11 @@ export default function FacialKioskScreen() {
                                     ? 'Cargando IA facial...'
                                     : cameraError
                                     ? 'Sin cámara'
-                                    : 'Escaneo activo'}
+                                    : settings.autoScan
+                                    ? 'Escaneo continuo'
+                                    : isScanning
+                                    ? 'Escaneando rostro...'
+                                    : 'En espera (modo botón)'}
                             </span>
                             <span>•</span>
                             <span>{enrolledCount} rostros cargados</span>
@@ -1230,9 +1329,17 @@ export default function FacialKioskScreen() {
                         borderRadius: '18px',
                         overflow: 'hidden',
                         backgroundColor: '#000',
-                        border: `3px solid ${statusTheme ? statusTheme.border : 'rgba(255,255,255,0.12)'}`,
+                        border: `3px solid ${
+                            statusTheme
+                                ? statusTheme.border
+                                : isScanning
+                                ? '#38bdf8'
+                                : 'rgba(255,255,255,0.12)'
+                        }`,
                         boxShadow: statusTheme
                             ? `0 0 40px ${statusTheme.border}40`
+                            : isScanning
+                            ? '0 0 36px rgba(56, 189, 248, 0.45)'
                             : '0 16px 40px rgba(0,0,0,0.6)',
                         transition: 'border-color 0.25s, box-shadow 0.25s',
                         display: 'flex',
@@ -1291,7 +1398,11 @@ export default function FacialKioskScreen() {
                                             maxWidth: '300px',
                                             aspectRatio: '3 / 4',
                                             borderRadius: '50%',
-                                            border: '2px dashed rgba(255,255,255,0.35)',
+                                            border: isScanning
+                                                ? '3px solid #38bdf8'
+                                                : '2px dashed rgba(255,255,255,0.35)',
+                                            boxShadow: isScanning ? '0 0 24px rgba(56,189,248,0.4)' : 'none',
+                                            transition: 'all 0.2s',
                                         }}
                                     />
                                 </div>
@@ -1340,12 +1451,41 @@ export default function FacialKioskScreen() {
                                 }}
                             >
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.92rem' }}>
-                                    <ScanFace size={20} color="#f87171" />
-                                    <span>Coloca tu rostro frente a la cámara para verificar tu membresía</span>
+                                    <ScanFace size={20} color={isScanning ? '#38bdf8' : '#f87171'} />
+                                    <span>
+                                        {isScanning
+                                            ? 'Escaneando... Mantén tu rostro quieto mirando a la cámara'
+                                            : settings.autoScan
+                                            ? 'Coloca tu rostro frente a la cámara para verificar tu membresía'
+                                            : 'Centra tu rostro en el óvalo y presiona "Escanear Rostro" (o tecla Espacio)'}
+                                    </span>
                                 </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, fontSize: '1rem', whiteSpace: 'nowrap' }}>
-                                    <Clock size={16} color="rgba(255,255,255,0.6)" />
-                                    {nowClock.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', whiteSpace: 'nowrap' }}>
+                                    {!settings.autoScan && modelsReady && (
+                                        <button
+                                            onClick={isScanning ? stopManualScan : startManualScan}
+                                            style={{
+                                                backgroundColor: isScanning ? '#334155' : 'var(--primary-color)',
+                                                color: '#fff',
+                                                border: 'none',
+                                                padding: '8px 16px',
+                                                borderRadius: '8px',
+                                                fontWeight: 700,
+                                                fontSize: '0.9rem',
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '7px',
+                                            }}
+                                        >
+                                            {isScanning ? <Loader2 size={16} className="spin-icon" /> : <ScanFace size={17} />}
+                                            {isScanning ? 'Cancelar' : 'Escanear'}
+                                        </button>
+                                    )}
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, fontSize: '1rem' }}>
+                                        <Clock size={16} color="rgba(255,255,255,0.6)" />
+                                        {nowClock.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                                    </div>
                                 </div>
                             </div>
                         </>
@@ -1483,8 +1623,30 @@ export default function FacialKioskScreen() {
                                 </div>
                             )}
 
-                            {/* Countdown Progress Bar */}
-                            <div style={{ width: '100%', marginTop: '12px' }}>
+                            {/* Countdown Progress Bar + Quick Next Scan button */}
+                            <div style={{ width: '100%', marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                {!settings.autoScan && (
+                                    <button
+                                        onClick={startManualScan}
+                                        style={{
+                                            width: '100%',
+                                            backgroundColor: 'rgba(255,255,255,0.2)',
+                                            color: '#fff',
+                                            border: '1px solid rgba(255,255,255,0.45)',
+                                            padding: '10px 16px',
+                                            borderRadius: '10px',
+                                            fontWeight: 700,
+                                            fontSize: '0.95rem',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: '8px',
+                                        }}
+                                    >
+                                        <ScanFace size={18} /> Escanear siguiente persona
+                                    </button>
+                                )}
                                 <div
                                     style={{
                                         height: '5px',
@@ -1526,22 +1688,78 @@ export default function FacialKioskScreen() {
                                         width: '84px',
                                         height: '84px',
                                         borderRadius: '50%',
-                                        background: 'rgba(214, 32, 32, 0.16)',
-                                        border: '2px solid rgba(214, 32, 32, 0.45)',
+                                        background: isScanning ? 'rgba(56, 189, 248, 0.2)' : 'rgba(214, 32, 32, 0.16)',
+                                        border: `2px solid ${isScanning ? '#38bdf8' : 'rgba(214, 32, 32, 0.45)'}`,
                                         display: 'flex',
                                         alignItems: 'center',
                                         justifyContent: 'center',
-                                        marginBottom: '16px',
+                                        marginBottom: '14px',
                                     }}
                                 >
-                                    <ScanFace size={42} color="#f87171" />
+                                    {isScanning ? (
+                                        <Loader2 size={42} color="#38bdf8" className="spin-icon" />
+                                    ) : (
+                                        <ScanFace size={42} color="#f87171" />
+                                    )}
                                 </div>
                                 <h2 style={{ margin: '0 0 8px 0', fontSize: '1.55rem', fontWeight: 800 }}>
-                                    Listo para escanear
+                                    {isScanning ? 'Escaneando rostro...' : 'Listo para verificar'}
                                 </h2>
-                                <p style={{ margin: '0 0 20px 0', color: 'rgba(255,255,255,0.65)', fontSize: '0.96rem', maxWidth: '320px' }}>
-                                    Pide al cliente que mire a la cámara durante 1 segundo para ver el estado de su membresía.
+                                <p style={{ margin: '0 0 18px 0', color: 'rgba(255,255,255,0.65)', fontSize: '0.95rem', maxWidth: '330px' }}>
+                                    {isScanning
+                                        ? 'Mantén el rostro centrado y mirando a la cámara.'
+                                        : settings.autoScan
+                                        ? 'Pide al cliente que mire a la cámara durante 1 segundo para ver el estado de su membresía.'
+                                        : 'Pide al cliente que mire a la cámara y presiona el botón para verificar su vigencia.'}
                                 </p>
+
+                                {!settings.autoScan && (
+                                    <button
+                                        onClick={isScanning ? stopManualScan : startManualScan}
+                                        disabled={!modelsReady || !!cameraError}
+                                        style={{
+                                            width: '100%',
+                                            maxWidth: '300px',
+                                            padding: '15px 22px',
+                                            borderRadius: '12px',
+                                            border: 'none',
+                                            background: isScanning
+                                                ? '#334155'
+                                                : 'linear-gradient(135deg, var(--primary-color), var(--primary-hover))',
+                                            color: '#fff',
+                                            fontSize: '1.1rem',
+                                            fontWeight: 800,
+                                            cursor: !modelsReady || !!cameraError ? 'not-allowed' : 'pointer',
+                                            opacity: !modelsReady || !!cameraError ? 0.6 : 1,
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: '10px',
+                                            boxShadow: isScanning ? 'none' : '0 8px 24px rgba(214, 32, 32, 0.45)',
+                                            marginBottom: '16px',
+                                        }}
+                                    >
+                                        {isScanning ? <X size={20} /> : <ScanFace size={22} />}
+                                        {isScanning ? 'Cancelar Escaneo' : 'Escanear Rostro'}
+                                    </button>
+                                )}
+
+                                {scanNotice && !isScanning && (
+                                    <div
+                                        style={{
+                                            marginBottom: '14px',
+                                            padding: '9px 12px',
+                                            borderRadius: '8px',
+                                            backgroundColor: 'rgba(245, 158, 11, 0.16)',
+                                            border: '1px solid rgba(245, 158, 11, 0.45)',
+                                            color: '#fde68a',
+                                            fontSize: '0.84rem',
+                                            maxWidth: '320px',
+                                        }}
+                                    >
+                                        {scanNotice}
+                                    </div>
+                                )}
 
                                 {/* Legend */}
                                 <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -1704,19 +1922,31 @@ export default function FacialKioskScreen() {
                         />
 
                         <label style={{ display: 'block', fontSize: '0.88rem', fontWeight: 600, marginBottom: '4px' }}>
-                            Sensibilidad de coincidencia facial
+                            Nivel de exigencia del reconocimiento facial
                         </label>
                         <select
                             className="form-input"
                             value={settings.matchThreshold}
                             onChange={(e) => setSettings((s) => ({ ...s, matchThreshold: Number(e.target.value) }))}
                         >
-                            <option value={0.45}>Estricta (menos falsos positivos, pide mejor luz)</option>
-                            <option value={0.5}>Equilibrada (Recomendado)</option>
-                            <option value={0.55}>Flexible (reconoce más fácil con lentes/cambios de luz)</option>
+                            <option value={0.38}>Muy estricta (máxima seguridad, exige buena luz frontal)</option>
+                            <option value={0.42}>Estricta (Recomendado — casi cero confusiones)</option>
+                            <option value={0.46}>Equilibrada (un poco más flexible con lentes o luz baja)</option>
                         </select>
 
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '18px' }}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                                <input
+                                    type="checkbox"
+                                    checked={settings.autoScan}
+                                    onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setSettings((s) => ({ ...s, autoScan: checked }));
+                                        if (checked) stopManualScan();
+                                    }}
+                                />
+                                Escaneo automático continuo (sin presionar botón)
+                            </label>
                             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
                                 <input
                                     type="checkbox"
@@ -1731,7 +1961,7 @@ export default function FacialKioskScreen() {
                                     checked={settings.highPrecisionMode}
                                     onChange={(e) => setSettings((s) => ({ ...s, highPrecisionMode: e.target.checked }))}
                                 />
-                                Modo alta precisión (más lento, útil solo si hay muy poca luz)
+                                Detector SSD de alta precisión (útil si hay contraluz fuerte)
                             </label>
                         </div>
 
