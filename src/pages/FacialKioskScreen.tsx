@@ -1088,17 +1088,19 @@ export default function FacialKioskScreen() {
                                         display: 'inline-block',
                                     }}
                                 />
-                                {modelError
-                                    ? 'Error en modelos'
-                                    : !modelsReady
-                                    ? 'Cargando IA facial...'
-                                    : cameraError
-                                    ? 'Sin cámara'
-                                    : settings.autoScan
-                                    ? 'Escaneo continuo'
-                                    : isScanning
-                                    ? 'Escaneando rostro...'
-                                    : 'En espera (modo botón)'}
+                                        <span>
+                                            {modelError
+                                                ? 'Error en modelos'
+                                                : !modelsReady
+                                                ? 'Cargando IA facial...'
+                                                : cameraError
+                                                ? 'Sin cámara'
+                                                : settings.autoScan
+                                                ? 'Escaneo continuo'
+                                                : isScanning
+                                                ? 'Escaneando rostro...'
+                                                : 'En espera (modo botón)'}
+                                        </span>
                             </span>
                             <span>•</span>
                             <span>{enrolledCount} rostros cargados</span>
@@ -1277,7 +1279,7 @@ export default function FacialKioskScreen() {
                             gap: '5px',
                         }}
                     >
-                        <ArrowLeft size={15} /> {hasUserSession ? 'Panel' : 'Login Panel'}
+                        <ArrowLeft size={15} /> <span>{hasUserSession ? 'Panel' : 'Login Panel'}</span>
                     </button>
                 </div>
             </header>
@@ -1479,7 +1481,7 @@ export default function FacialKioskScreen() {
                                             }}
                                         >
                                             {isScanning ? <Loader2 size={16} className="spin-icon" /> : <ScanFace size={17} />}
-                                            {isScanning ? 'Cancelar' : 'Escanear'}
+                                            <span>{isScanning ? 'Cancelar' : 'Escanear'}</span>
                                         </button>
                                     )}
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, fontSize: '1rem' }}>
@@ -1740,7 +1742,7 @@ export default function FacialKioskScreen() {
                                         }}
                                     >
                                         {isScanning ? <X size={20} /> : <ScanFace size={22} />}
-                                        {isScanning ? 'Cancelar Escaneo' : 'Escanear Rostro'}
+                                        <span>{isScanning ? 'Cancelar Escaneo' : 'Escanear Rostro'}</span>
                                     </button>
                                 )}
 
@@ -2083,7 +2085,7 @@ export default function FacialKioskScreen() {
                                 style={{ gap: '6px' }}
                             >
                                 {isEnrolling ? <Loader2 size={16} className="spin-icon" /> : <Camera size={16} />}
-                                {isEnrolling ? 'Capturando...' : 'Capturar Rostro de Cámara'}
+                                <span>{isEnrolling ? 'Capturando...' : 'Capturar Rostro de Cámara'}</span>
                             </button>
                         </div>
                     </div>
