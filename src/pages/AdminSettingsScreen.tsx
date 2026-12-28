@@ -57,6 +57,7 @@ export default function AdminSettingsScreen() {
     const [newAccFirstName, setNewAccFirstName] = useState('');
 
     // New Plan Form
+    const [planStatusFilter, setPlanStatusFilter] = useState<'ACTIVE' | 'INACTIVE' | 'ALL'>('ACTIVE');
     const [newPlanName, setNewPlanName] = useState('');
     const [newPlanDurationUnit, setNewPlanDurationUnit] = useState<'MONTHS' | 'DAYS'>('MONTHS');
     const [newPlanDuration, setNewPlanDuration] = useState('');
@@ -341,6 +342,14 @@ export default function AdminSettingsScreen() {
         }
     };
 
+    const activePlansCount = plans.filter(p => p.isActive !== false).length;
+    const inactivePlansCount = plans.filter(p => p.isActive === false).length;
+    const filteredPlans = plans.filter(p => {
+        if (planStatusFilter === 'ACTIVE') return p.isActive !== false;
+        if (planStatusFilter === 'INACTIVE') return p.isActive === false;
+        return true;
+    });
+
     return (
         <div>
             <div className="flex-between" style={{marginBottom: '24px'}}>
@@ -448,7 +457,35 @@ export default function AdminSettingsScreen() {
                     </div>
 
                     <div className="card">
-                        <h3 style={{marginTop: 0, marginBottom: '16px'}}>Membresías Vigentes</h3>
+                        <div className="flex-between" style={{marginBottom: '14px', flexWrap: 'wrap', gap: '10px', alignItems: 'center'}}>
+                            <h3 style={{margin: 0}}>Membresías Vigentes</h3>
+                            <div style={{display: 'flex', gap: '6px', flexWrap: 'wrap'}}>
+                                <button
+                                    type="button"
+                                    className={planStatusFilter === 'ACTIVE' ? 'btn-primary' : 'btn-outline'}
+                                    style={{padding: '5px 10px', fontSize: '0.8rem'}}
+                                    onClick={() => setPlanStatusFilter('ACTIVE')}
+                                >
+                                    Activas ({activePlansCount})
+                                </button>
+                                <button
+                                    type="button"
+                                    className={planStatusFilter === 'INACTIVE' ? 'btn-primary' : 'btn-outline'}
+                                    style={{padding: '5px 10px', fontSize: '0.8rem'}}
+                                    onClick={() => setPlanStatusFilter('INACTIVE')}
+                                >
+                                    Desactivadas ({inactivePlansCount})
+                                </button>
+                                <button
+                                    type="button"
+                                    className={planStatusFilter === 'ALL' ? 'btn-primary' : 'btn-outline'}
+                                    style={{padding: '5px 10px', fontSize: '0.8rem'}}
+                                    onClick={() => setPlanStatusFilter('ALL')}
+                                >
+                                    Todas ({plans.length})
+                                </button>
+                            </div>
+                        </div>
                         <div className="table-container">
                             <table className="table">
                                 <thead>
@@ -459,54 +496,71 @@ export default function AdminSettingsScreen() {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {plans.map(p => (
-                                        <tr key={p.id}>
-                                            <td>
-                                                <div style={{fontWeight: '500', opacity: p.isActive !== false ? 1 : 0.5, textDecoration: p.isActive !== false ? 'none' : 'line-through'}}>{p.name}</div>
-                                                <div style={{display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px'}}>
-                                                    <span className={`badge ${p.isPromotion ? 'danger' : 'dark'}`}>
-                                                        {p.isPromotion ? 'Promoción' : 'Estándar'}
-                                                    </span>
-                                                    {p.maxEntries && (
-                                                        <span className="badge" style={{backgroundColor: '#2563eb', color: '#fff'}}>
-                                                            {p.maxEntries} ingresos
-                                                        </span>
-                                                    )}
-                                                </div>
-                                            </td>
-                                            <td style={{opacity: p.isActive !== false ? 1 : 0.5}}>
-                                                <div>
-                                                    {formatPlanDuration(p)}
-                                                </div>
-                                                <div style={{fontSize: '0.78rem', color: 'var(--text-muted)'}}>
-                                                    {p.maxEntries ? `Máx. ${p.maxEntries} visitas` : 'Ilimitado'}
-                                                </div>
-                                                <div style={{color: 'green', fontWeight: 'bold'}}>${p.priceAmount}</div>
-                                            </td>
-                                            <td>
-                                                <button 
-                                                    className="btn-outline" 
-                                                    style={{padding: '4px 8px', fontSize: '0.8rem'}}
-                                                    onClick={async () => {
-                                                        const success = await useMembershipStore.getState().updatePlan(p.id, {
-                                                            name: p.name,
-                                                            priceAmount: p.priceAmount,
-                                                            durationMonths: p.durationMonths,
-                                                            durationDays: p.durationDays,
-                                                            durationUnit: p.durationUnit,
-                                                            maxEntries: p.maxEntries,
-                                                            description: p.description,
-                                                            isPromotion: p.isPromotion,
-                                                            isActive: p.isActive === false ? true : false
-                                                        });
-                                                        if (success) fetchPlans();
-                                                    }}
-                                                >
-                                                    {p.isActive !== false ? 'Desactivar' : 'Activar'}
-                                                </button>
+                                    {filteredPlans.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={3} style={{textAlign: 'center', padding: '18px'}} className="text-muted">
+                                                {planStatusFilter === 'ACTIVE'
+                                                    ? 'No hay membresías activas.'
+                                                    : planStatusFilter === 'INACTIVE'
+                                                        ? 'No hay membresías desactivadas.'
+                                                        : 'Aún no hay planes registrados.'}
                                             </td>
                                         </tr>
-                                    ))}
+                                    ) : (
+                                        filteredPlans.map(p => (
+                                            <tr key={p.id}>
+                                                <td>
+                                                    <div style={{fontWeight: '500', opacity: p.isActive !== false ? 1 : 0.5, textDecoration: p.isActive !== false ? 'none' : 'line-through'}}>{p.name}</div>
+                                                    <div style={{display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px'}}>
+                                                        <span className={`badge ${p.isPromotion ? 'danger' : 'dark'}`}>
+                                                            {p.isPromotion ? 'Promoción' : 'Estándar'}
+                                                        </span>
+                                                        {p.isActive === false && (
+                                                            <span className="badge" style={{backgroundColor: '#64748b', color: '#fff'}}>
+                                                                Desactivada
+                                                            </span>
+                                                        )}
+                                                        {p.maxEntries && (
+                                                            <span className="badge" style={{backgroundColor: '#2563eb', color: '#fff'}}>
+                                                                {p.maxEntries} ingresos
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                                <td style={{opacity: p.isActive !== false ? 1 : 0.5}}>
+                                                    <div>
+                                                        {formatPlanDuration(p)}
+                                                    </div>
+                                                    <div style={{fontSize: '0.78rem', color: 'var(--text-muted)'}}>
+                                                        {p.maxEntries ? `Máx. ${p.maxEntries} visitas` : 'Ilimitado'}
+                                                    </div>
+                                                    <div style={{color: 'green', fontWeight: 'bold'}}>${p.priceAmount}</div>
+                                                </td>
+                                                <td>
+                                                    <button 
+                                                        className="btn-outline" 
+                                                        style={{padding: '4px 8px', fontSize: '0.8rem'}}
+                                                        onClick={async () => {
+                                                            const success = await useMembershipStore.getState().updatePlan(p.id, {
+                                                                name: p.name,
+                                                                priceAmount: p.priceAmount,
+                                                                durationMonths: p.durationMonths,
+                                                                durationDays: p.durationDays,
+                                                                durationUnit: p.durationUnit,
+                                                                maxEntries: p.maxEntries,
+                                                                description: p.description,
+                                                                isPromotion: p.isPromotion,
+                                                                isActive: p.isActive === false ? true : false
+                                                            });
+                                                            if (success) fetchPlans();
+                                                        }}
+                                                    >
+                                                        {p.isActive !== false ? 'Desactivar' : 'Activar'}
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        ))
+                                    )}
                                 </tbody>
                             </table>
                         </div>
