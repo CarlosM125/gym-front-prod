@@ -50,13 +50,16 @@ export interface FaceExtractionResult {
 export interface EnrolledGalleryEntry {
     id: number;
     fullName: string;
-    documentId: string;
+    documentId?: string;
     pinZkteco?: number;
     profileImageUrl?: string;
     descriptor: Float32Array;
     currentPlanName?: string;
     currentStartDate?: string;
     currentEndDate?: string;
+    maxEntries?: number | null;
+    entriesUsed?: number | null;
+    entriesRemaining?: number | null;
     membershipStatus?: string;
 }
 
@@ -389,7 +392,7 @@ function getAudioContext(): AudioContext | null {
     }
 }
 
-export function playAccessSound(status: 'ACTIVE' | 'EXPIRING_SOON' | 'EXPIRED' | 'NO_MEMBERSHIP' | 'NOT_FOUND') {
+export function playAccessSound(status: 'ACTIVE' | 'EXPIRING_SOON' | 'EXPIRED' | 'NO_ENTRIES' | 'NO_MEMBERSHIP' | 'NOT_FOUND') {
     const ctx = getAudioContext();
     if (!ctx) return;
 
@@ -416,7 +419,7 @@ export function playAccessSound(status: 'ACTIVE' | 'EXPIRING_SOON' | 'EXPIRED' |
         playTone(659.25, 0, 0.14, 'triangle', 0.2);    // E5
         playTone(523.25, 0.16, 0.14, 'triangle', 0.2); // C5
         playTone(659.25, 0.32, 0.2, 'triangle', 0.2);  // E5
-    } else if (status === 'EXPIRED' || status === 'NO_MEMBERSHIP') {
+    } else if (status === 'EXPIRED' || status === 'NO_ENTRIES' || status === 'NO_MEMBERSHIP') {
         playTone(260, 0, 0.2, 'sawtooth', 0.12);
         playTone(195, 0.22, 0.3, 'sawtooth', 0.12);
     } else {

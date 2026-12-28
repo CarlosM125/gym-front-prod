@@ -3,7 +3,11 @@ import { useBranchStore } from '../store/branchStore';
 import { useMembershipStore } from '../store/membershipStore';
 import { useCustomerStore } from '../store/customerStore';
 import { useSearchParams } from 'react-router-dom';
-import { Search, CheckCircle } from 'lucide-react';
+import { Search, CheckCircle, ShieldCheck } from 'lucide-react';
+import { getLocalTodayIso } from '../utils/dateUtils';
+import { formatPlanDuration } from '../utils/planUtils';
+import PrivacyPolicyModal from '../components/PrivacyPolicyModal';
+import { PRIVACY_POLICY_VERSION } from '../constants/privacyPolicy';
 
 export default function MembershipPOSScreen() {
     const { branches, fetchBranches } = useBranchStore();
@@ -18,8 +22,10 @@ export default function MembershipPOSScreen() {
     const [branchId, setBranchId] = useState("");
     const [planId, setPlanId] = useState("");
     const [customerName, setCustomerName] = useState("");
-    const [transactionDate, setTransactionDate] = useState(() => new Date().toISOString().split('T')[0]);
+    const [paymentMethod, setPaymentMethod] = useState<'EFECTIVO' | 'TRANSFERENCIA' | 'TARJETA'>('EFECTIVO');
+    const [transactionDate, setTransactionDate] = useState(() => getLocalTodayIso());
     const [consentGiven, setConsentGiven] = useState(false);
+    const [showPrivacyModal, setShowPrivacyModal] = useState(false);
 
     useEffect(() => { 
         fetchBranches();
@@ -46,10 +52,11 @@ export default function MembershipPOSScreen() {
     const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         setSearchQuery(e.target.value);
         setShowDropdown(true);
-        // Reset selected customer if they start typing again
+        // Reset selected customer and consent if they start typing again
         if (docId) {
             setDocId("");
             setCustomerName("");
+            setConsentGiven(false);
         }
     };
 
@@ -58,6 +65,7 @@ export default function MembershipPOSScreen() {
         setCustomerName(c.fullName);
         setSearchQuery(`${c.documentId} - ${c.fullName}`);
         if (c.homeBranchId) setBranchId(c.homeBranchId.toString());
+        setConsentGiven(false);
         setShowDropdown(false);
     };
 
@@ -80,8 +88,10 @@ export default function MembershipPOSScreen() {
             branchId: branchId ? Number(branchId) : undefined,
             planId: Number(planId),
             amountPaid: selectedPlan ? selectedPlan.priceAmount : 0,
+            paymentMethod,
             startDate: transactionDate,
-            consentGiven
+            consentGiven,
+            privacyPolicyVersion: PRIVACY_POLICY_VERSION
         };
 
         const success = await renewMembership(payload);
@@ -92,7 +102,9 @@ export default function MembershipPOSScreen() {
             setCustomerName(""); 
             setSearchQuery("");
             setBranchId("");
-            setTransactionDate(new Date().toISOString().split('T')[0]);
+            setPaymentMethod('EFECTIVO');
+            setTransactionDate(getLocalTodayIso());
+            setConsentGiven(false);
         }
     };
 
@@ -221,10 +233,28 @@ export default function MembershipPOSScreen() {
                                 <option value="">Seleccione un Plan</option>
                                 {plans.filter(p => p.isActive !== false).map(p => (
                                     <option key={p.id} value={p.id}>
-                                        {p.name} - ${p.priceAmount} ({p.durationMonths} {p.durationMonths === 1 ? 'mes' : 'meses'})
+                                        {p.name} - ${Number(p.priceAmount).toFixed(2)} ({formatPlanDuration(p)}
+                                        {p.maxEntries ? ` • ${p.maxEntries} ing.` : ''})
                                     </option>
                                 ))}
                             </select>
+                        </div>
+
+                        <div style={{marginBottom: '1rem'}}>
+                            <label style={{display:'block', marginBottom:'8px', fontWeight:'500'}}>Método de Pago</label>
+                            <div style={{display: 'flex', gap: '8px'}}>
+                                {(['EFECTIVO', 'TRANSFERENCIA', 'TARJETA'] as const).map(method => (
+                                    <button
+                                        key={method}
+                                        type="button"
+                                        className={paymentMethod === method ? 'btn-primary' : 'btn-outline'}
+                                        style={{flex: 1, padding: '8px 10px', fontSize: '0.85rem'}}
+                                        onClick={() => setPaymentMethod(method)}
+                                    >
+                                        {method === 'EFECTIVO' ? 'Efectivo' : method === 'TRANSFERENCIA' ? 'Transferencia' : 'Tarjeta'}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
 
                         <div style={{display: 'flex', alignItems: 'flex-start', gap: '8px', marginBottom: '16px'}}>
@@ -235,9 +265,21 @@ export default function MembershipPOSScreen() {
                                 onChange={e => setConsentGiven(e.target.checked)} 
                                 style={{marginTop: '4px'}}
                             />
-                            <label htmlFor="consent-pos" style={{fontSize: '0.8rem', color: 'var(--text-muted)'}}>
-                                Acepta la política de datos personales (LOPDP). *
-                            </label>
+                            <div style={{fontSize: '0.82rem', color: 'var(--text-muted)'}}>
+                                <label htmlFor="consent-pos" style={{cursor: 'pointer'}}>
+                                    El cliente acepta la Política de Privacidad para la gestión de su membresía, control de acceso (fotografía/reconocimiento facial) y facturación (LOPDP Ecuador). *
+                                </label>
+                                <div style={{marginTop: '5px'}}>
+                                    <button
+                                        type="button"
+                                        className="btn-outline"
+                                        style={{padding: '3px 8px', fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: '4px'}}
+                                        onClick={() => setShowPrivacyModal(true)}
+                                    >
+                                        <ShieldCheck size={13} /> Leer Política de Privacidad
+                                    </button>
+                                </div>
+                            </div>
                         </div>
 
                         <div style={{paddingTop: '16px', borderTop: '1px solid var(--border-color)', display:'flex', justifyContent:'flex-end'}}>
@@ -253,6 +295,7 @@ export default function MembershipPOSScreen() {
                     </div>
                 </div>
             </div>
+            <PrivacyPolicyModal isOpen={showPrivacyModal} onClose={() => setShowPrivacyModal(false)} />
         </div>
     );
 }

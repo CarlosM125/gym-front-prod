@@ -1,18 +1,47 @@
 import { useState, useEffect } from 'react';
 import { useMembershipStore } from '../store/membershipStore';
 import { useBranchStore } from '../store/branchStore';
-import { Shield, Plus, ScanFace, Copy, Link2, Trash2, CheckCircle, Power } from 'lucide-react';
+import { Shield, Plus, ScanFace, Copy, Link2, Trash2, CheckCircle, Power, Package, Edit2, X, ShieldCheck, RefreshCw, AlertTriangle, Database } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { useNavigate } from 'react-router-dom';
+import { clearKioskGalleryCache } from '../utils/kioskCache';
+import PrivacyPolicyModal from '../components/PrivacyPolicyModal';
+import OperationsBackupTab from '../components/admin/OperationsBackupTab';
+import { PRIVACY_POLICY_VERSION } from '../constants/privacyPolicy';
+import { normalizeMoneyInput, formatMoneyOnBlur, parseMoneyInput } from '../utils/moneyInput';
+import { formatPlanDuration } from '../utils/planUtils';
 
 export default function AdminSettingsScreen() {
     const { plans, fetchPlans } = useMembershipStore();
     const { branches, fetchBranches } = useBranchStore();
     const navigate = useNavigate();
-    const [activeTab, setActiveTab] = useState<'PLANS' | 'ACCOUNTS' | 'KIOSK'>('PLANS');
+    const [activeTab, setActiveTab] = useState<'PLANS' | 'PRODUCTS' | 'ACCOUNTS' | 'KIOSK' | 'PRIVACY' | 'OPERATIONS'>('PLANS');
+
+    // LOPDP Privacy & Retention State
+    const [retentionMonths, setRetentionMonths] = useState<number>(12);
+    const [inactiveSummary, setInactiveSummary] = useState<{
+        inactiveMonths: number;
+        cutoffDate: string;
+        totalWithBiometricsOrPhoto: number;
+        eligibleForPurge: number;
+    } | null>(null);
+    const [isLoadingPrivacy, setIsLoadingPrivacy] = useState(false);
+    const [isPurging, setIsPurging] = useState(false);
+    const [auditLogs, setAuditLogs] = useState<any[]>([]);
+    const [showPrivacyModal, setShowPrivacyModal] = useState(false);
 
     // System Accounts State
     const [accounts, setAccounts] = useState<any[]>([]);
+
+    // Products State
+    const [products, setProducts] = useState<any[]>([]);
+    const [newProdName, setNewProdName] = useState('');
+    const [newProdCategory, setNewProdCategory] = useState('Bebidas');
+    const [newProdPrice, setNewProdPrice] = useState('');
+    const [newProdCost, setNewProdCost] = useState('');
+    const [newProdTrackStock, setNewProdTrackStock] = useState(false);
+    const [newProdStock, setNewProdStock] = useState('0');
+    const [editingProduct, setEditingProduct] = useState<any | null>(null);
 
     // Kiosk Devices State
     const [kioskDevices, setKioskDevices] = useState<any[]>([]);
@@ -29,7 +58,9 @@ export default function AdminSettingsScreen() {
 
     // New Plan Form
     const [newPlanName, setNewPlanName] = useState('');
+    const [newPlanDurationUnit, setNewPlanDurationUnit] = useState<'MONTHS' | 'DAYS'>('MONTHS');
     const [newPlanDuration, setNewPlanDuration] = useState('');
+    const [newPlanMaxEntries, setNewPlanMaxEntries] = useState('');
     const [newPlanPrice, setNewPlanPrice] = useState('');
     const [newPlanDescription, setNewPlanDescription] = useState('');
     const [newPlanIsPromo, setNewPlanIsPromo] = useState(false);
@@ -39,7 +70,127 @@ export default function AdminSettingsScreen() {
         fetchAccounts();
         fetchBranches();
         fetchKioskDevices();
+        fetchProducts();
     }, [fetchPlans, fetchBranches]);
+
+    const fetchPrivacyData = async (months = retentionMonths) => {
+        setIsLoadingPrivacy(true);
+        try {
+            const [summaryRes, logsRes] = await Promise.all([
+                apiClient.get(`/customers/biometrics/inactive-summary?months=${months}`),
+                apiClient.get('/customers/audit-logs'),
+            ]);
+            if (summaryRes.data?.success) {
+                setInactiveSummary(summaryRes.data.data);
+            }
+            if (logsRes.data?.success) {
+                setAuditLogs(logsRes.data.data || []);
+            }
+        } catch (e) {
+            console.error('Error fetching LOPDP privacy data', e);
+        } finally {
+            setIsLoadingPrivacy(false);
+        }
+    };
+
+    useEffect(() => {
+        if (activeTab === 'PRIVACY') {
+            fetchPrivacyData(retentionMonths);
+        }
+    }, [activeTab]);
+
+    const handlePurgeInactiveBiometrics = async () => {
+        if (!inactiveSummary || inactiveSummary.eligibleForPurge === 0) return;
+        const confirmed = confirm(
+            `¿Purgar los datos biométricos y fotografías de ${inactiveSummary.eligibleForPurge} cliente(s) con membresía vencida antes del ${inactiveSummary.cutoffDate} (>${retentionMonths} meses de inactividad)?\n\n` +
+            'Sus fichas básicas e historial contable de pagos (7 años SRI) se conservarán intactos.'
+        );
+        if (!confirmed) return;
+
+        setIsPurging(true);
+        try {
+            const res = await apiClient.post(`/customers/biometrics/purge-inactive?months=${retentionMonths}`);
+            if (res.data?.success) {
+                clearKioskGalleryCache();
+                alert(`Purga completada: se eliminaron los datos biométricos/fotos de ${res.data.data?.purgedCount ?? 0} cliente(s) inactivos.`);
+                await fetchPrivacyData(retentionMonths);
+            }
+        } catch (e: any) {
+            alert('Error al purgar datos biométricos: ' + (e.response?.data?.message || e.message));
+        } finally {
+            setIsPurging(false);
+        }
+    };
+
+    const fetchProducts = async () => {
+        try {
+            const res = await apiClient.get('/products');
+            if (res.data.success) {
+                setProducts(res.data.data || []);
+            }
+        } catch (e) {
+            console.error('Error fetching products', e);
+        }
+    };
+
+    const handleCreateProduct = async () => {
+        const parsedPrice = parseMoneyInput(newProdPrice);
+        const parsedCost = newProdCost.trim() ? parseMoneyInput(newProdCost) : null;
+        if (!newProdName.trim() || parsedPrice === null) return alert('Nombre y precio válido son obligatorios');
+        if (newProdCost.trim() && parsedCost === null) return alert('Ingresa un costo válido (ej. 0.50)');
+        try {
+            await apiClient.post('/products', {
+                name: newProdName.trim(),
+                category: newProdCategory,
+                price: parsedPrice,
+                cost: parsedCost,
+                trackStock: newProdTrackStock,
+                stock: newProdTrackStock ? Number(newProdStock || 0) : 0,
+            });
+            alert('Producto registrado exitosamente.');
+            setNewProdName('');
+            setNewProdPrice('');
+            setNewProdCost('');
+            setNewProdTrackStock(false);
+            setNewProdStock('0');
+            fetchProducts();
+        } catch (e: any) {
+            alert('Error al crear producto: ' + (e.response?.data?.message || e.message));
+        }
+    };
+
+    const handleSaveEditProduct = async () => {
+        if (!editingProduct) return;
+        const parsedPrice = parseMoneyInput(editingProduct.price);
+        const hasCost = editingProduct.cost !== '' && editingProduct.cost !== null && editingProduct.cost !== undefined;
+        const parsedCost = hasCost ? parseMoneyInput(editingProduct.cost) : null;
+        if (parsedPrice === null) return alert('Ingresa un precio válido (ej. 1.50)');
+        if (hasCost && parsedCost === null) return alert('Ingresa un costo válido');
+        try {
+            await apiClient.put(`/products/${editingProduct.id}`, {
+                name: editingProduct.name,
+                category: editingProduct.category,
+                price: parsedPrice,
+                cost: parsedCost,
+                trackStock: !!editingProduct.trackStock,
+                stock: Number(editingProduct.stock || 0),
+                isActive: editingProduct.isActive,
+            });
+            setEditingProduct(null);
+            fetchProducts();
+        } catch (e: any) {
+            alert('Error actualizando producto: ' + (e.response?.data?.message || e.message));
+        }
+    };
+
+    const handleToggleProduct = async (p: any) => {
+        try {
+            await apiClient.put(`/products/${p.id}`, { isActive: !p.isActive });
+            fetchProducts();
+        } catch {
+            alert('No se pudo actualizar el producto');
+        }
+    };
 
     const fetchKioskDevices = async () => {
         try {
@@ -85,6 +236,7 @@ export default function AdminSettingsScreen() {
             await apiClient.delete(`/kiosk-devices/${id}`);
             if (localStorage.getItem('gym_kiosk_key') === apiKey) {
                 localStorage.removeItem('gym_kiosk_key');
+                clearKioskGalleryCache();
                 setLinkedKioskKey(null);
             }
             fetchKioskDevices();
@@ -114,8 +266,9 @@ export default function AdminSettingsScreen() {
 
     const handleUnlinkThisPc = () => {
         localStorage.removeItem('gym_kiosk_key');
+        clearKioskGalleryCache();
         setLinkedKioskKey(null);
-        alert("Esta PC fue desvinculada del modo Kiosco permanente.");
+        alert("Esta PC fue desvinculada del modo Kiosco permanente y se limpió la caché facial local.");
     };
 
     const fetchAccounts = async () => {
@@ -161,18 +314,24 @@ export default function AdminSettingsScreen() {
     };
 
     const handleCreatePlan = async () => {
-        if (!newPlanName || !newPlanDuration || !newPlanPrice) return alert("Nombre, Duración y Precio son obligatorios");
+        const parsedPrice = parseMoneyInput(newPlanPrice);
+        if (!newPlanName || !newPlanDuration || parsedPrice === null) return alert("Nombre, Duración y Precio válido son obligatorios");
         try {
             await apiClient.post('/memberships/plans', {
                 name: newPlanName,
-                durationMonths: Number(newPlanDuration),
-                priceAmount: Number(newPlanPrice),
+                durationUnit: newPlanDurationUnit,
+                durationMonths: newPlanDurationUnit === 'MONTHS' ? Number(newPlanDuration) : Math.max(1, Math.round(Number(newPlanDuration) / 30)),
+                durationDays: newPlanDurationUnit === 'DAYS' ? Number(newPlanDuration) : Number(newPlanDuration) * 30,
+                maxEntries: newPlanMaxEntries ? Number(newPlanMaxEntries) : null,
+                priceAmount: parsedPrice,
                 description: newPlanDescription,
                 isPromotion: newPlanIsPromo
             });
             alert("Plan creado exitosamente.");
             setNewPlanName('');
             setNewPlanDuration('');
+            setNewPlanMaxEntries('');
+            setNewPlanDurationUnit('MONTHS');
             setNewPlanPrice('');
             setNewPlanDescription('');
             setNewPlanIsPromo(false);
@@ -200,6 +359,13 @@ export default function AdminSettingsScreen() {
                     Planes de Membresía
                 </button>
                 <button 
+                    className={`btn-outline ${activeTab === 'PRODUCTS' ? 'active-tab' : ''}`}
+                    style={{borderBottom: activeTab === 'PRODUCTS' ? '2px solid var(--primary-color)' : 'none', borderRadius: 0, border: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px'}}
+                    onClick={() => setActiveTab('PRODUCTS')}
+                >
+                    <Package size={16} /> Productos
+                </button>
+                <button 
                     className={`btn-outline ${activeTab === 'ACCOUNTS' ? 'active-tab' : ''}`}
                     style={{borderBottom: activeTab === 'ACCOUNTS' ? '2px solid var(--primary-color)' : 'none', borderRadius: 0, border: 'none'}}
                     onClick={() => setActiveTab('ACCOUNTS')}
@@ -213,16 +379,65 @@ export default function AdminSettingsScreen() {
                 >
                     <ScanFace size={16} /> Pantalla Facial / Kiosco
                 </button>
+                <button 
+                    className={`btn-outline ${activeTab === 'PRIVACY' ? 'active-tab' : ''}`}
+                    style={{borderBottom: activeTab === 'PRIVACY' ? '2px solid var(--primary-color)' : 'none', borderRadius: 0, border: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px'}}
+                    onClick={() => setActiveTab('PRIVACY')}
+                >
+                    <ShieldCheck size={16} /> Privacidad / LOPDP
+                </button>
+                <button 
+                    className={`btn-outline ${activeTab === 'OPERATIONS' ? 'active-tab' : ''}`}
+                    style={{borderBottom: activeTab === 'OPERATIONS' ? '2px solid var(--primary-color)' : 'none', borderRadius: 0, border: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px'}}
+                    onClick={() => setActiveTab('OPERATIONS')}
+                >
+                    <Database size={16} /> Respaldos y Data Warehouse
+                </button>
             </div>
 
             {activeTab === 'PLANS' && (
                 <div className="grid-cols-2">
                     <div className="card">
                         <h3 style={{marginTop: 0, marginBottom: '16px'}}>Crear Nuevo Plan</h3>
-                        <input className="form-input" placeholder="Nombre del Plan (Ej. Mensualidad)" value={newPlanName} onChange={e=>setNewPlanName(e.target.value)} />
+                        <input className="form-input" placeholder="Nombre del Plan (Ej. 20 Ingresos / 30 Días)" value={newPlanName} onChange={e=>setNewPlanName(e.target.value)} />
                         <input className="form-input" placeholder="Descripción breve" value={newPlanDescription} onChange={e=>setNewPlanDescription(e.target.value)} />
-                        <input className="form-input" type="number" placeholder="Duración en Meses (Ej. 1)" value={newPlanDuration} onChange={e=>setNewPlanDuration(e.target.value)} />
-                        <input className="form-input" type="number" placeholder="Precio Base (Ej. 35.00)" value={newPlanPrice} onChange={e=>setNewPlanPrice(e.target.value)} />
+                        <div style={{display: 'flex', gap: '10px', marginBottom: '1rem'}}>
+                            <select
+                                className="form-input"
+                                style={{marginBottom: 0, width: '44%'}}
+                                value={newPlanDurationUnit}
+                                onChange={e => setNewPlanDurationUnit(e.target.value as 'MONTHS' | 'DAYS')}
+                            >
+                                <option value="MONTHS">En Meses</option>
+                                <option value="DAYS">En Días</option>
+                            </select>
+                            <input
+                                className="form-input"
+                                style={{marginBottom: 0, flex: 1}}
+                                type="number"
+                                min={1}
+                                placeholder={newPlanDurationUnit === 'DAYS' ? 'Días (Ej. 30)' : 'Meses (Ej. 1)'}
+                                value={newPlanDuration}
+                                onChange={e=>setNewPlanDuration(e.target.value)}
+                            />
+                        </div>
+                        <input
+                            className="form-input"
+                            type="number"
+                            min={1}
+                            placeholder="Límite de ingresos (Ej. 20 — dejar vacío si es ilimitado)"
+                            value={newPlanMaxEntries}
+                            onChange={e=>setNewPlanMaxEntries(e.target.value)}
+                        />
+                        <input
+                            className="form-input"
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="Precio Base (Ej. 35.00 — acepta . o ,)"
+                            value={newPlanPrice}
+                            onChange={e => setNewPlanPrice(normalizeMoneyInput(e.target.value))}
+                            onBlur={() => setNewPlanPrice(prev => formatMoneyOnBlur(prev))}
+                        />
                         <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px'}}>
                             <input type="checkbox" checked={newPlanIsPromo} onChange={e=>setNewPlanIsPromo(e.target.checked)} />
                             ¿Es una promoción?
@@ -239,7 +454,7 @@ export default function AdminSettingsScreen() {
                                 <thead>
                                     <tr>
                                         <th>Nombre del Plan</th>
-                                        <th>Duración / Precio</th>
+                                        <th>Duración / Cupo / Precio</th>
                                         <th>Acción</th>
                                     </tr>
                                 </thead>
@@ -248,12 +463,24 @@ export default function AdminSettingsScreen() {
                                         <tr key={p.id}>
                                             <td>
                                                 <div style={{fontWeight: '500', opacity: p.isActive !== false ? 1 : 0.5, textDecoration: p.isActive !== false ? 'none' : 'line-through'}}>{p.name}</div>
-                                                <span className={`badge ${p.isPromotion ? 'danger' : 'dark'}`} style={{marginTop: '4px'}}>
-                                                    {p.isPromotion ? 'Promoción' : 'Estándar'}
-                                                </span>
+                                                <div style={{display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px'}}>
+                                                    <span className={`badge ${p.isPromotion ? 'danger' : 'dark'}`}>
+                                                        {p.isPromotion ? 'Promoción' : 'Estándar'}
+                                                    </span>
+                                                    {p.maxEntries && (
+                                                        <span className="badge" style={{backgroundColor: '#2563eb', color: '#fff'}}>
+                                                            {p.maxEntries} ingresos
+                                                        </span>
+                                                    )}
+                                                </div>
                                             </td>
                                             <td style={{opacity: p.isActive !== false ? 1 : 0.5}}>
-                                                <div>{p.durationMonths} {p.durationMonths === 1 ? 'mes' : 'meses'}</div>
+                                                <div>
+                                                    {formatPlanDuration(p)}
+                                                </div>
+                                                <div style={{fontSize: '0.78rem', color: 'var(--text-muted)'}}>
+                                                    {p.maxEntries ? `Máx. ${p.maxEntries} visitas` : 'Ilimitado'}
+                                                </div>
                                                 <div style={{color: 'green', fontWeight: 'bold'}}>${p.priceAmount}</div>
                                             </td>
                                             <td>
@@ -265,6 +492,9 @@ export default function AdminSettingsScreen() {
                                                             name: p.name,
                                                             priceAmount: p.priceAmount,
                                                             durationMonths: p.durationMonths,
+                                                            durationDays: p.durationDays,
+                                                            durationUnit: p.durationUnit,
+                                                            maxEntries: p.maxEntries,
                                                             description: p.description,
                                                             isPromotion: p.isPromotion,
                                                             isActive: p.isActive === false ? true : false
@@ -279,6 +509,175 @@ export default function AdminSettingsScreen() {
                                     ))}
                                 </tbody>
                             </table>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {activeTab === 'PRODUCTS' && (
+                <div className="grid-cols-2">
+                    <div className="card">
+                        <h3 style={{marginTop: 0, marginBottom: '12px'}}>Nuevo Producto</h3>
+                        <p className="text-muted" style={{fontSize: '0.86rem', marginTop: 0, marginBottom: '14px'}}>
+                            Crea productos para vender en recepción (agua, bebidas, suplementos, accesorios) y cuadrar la caja diaria.
+                        </p>
+                        <input className="form-input" placeholder="Nombre (Ej. Botella de Agua 500ml)" value={newProdName} onChange={e => setNewProdName(e.target.value)} />
+                        <select className="form-input" value={newProdCategory} onChange={e => setNewProdCategory(e.target.value)}>
+                            <option value="Bebidas">Bebidas</option>
+                            <option value="Suplementos">Suplementos</option>
+                            <option value="Snacks">Snacks</option>
+                            <option value="Accesorios">Accesorios</option>
+                            <option value="Otros">Otros</option>
+                        </select>
+                        <div style={{display: 'flex', gap: '10px'}}>
+                            <input
+                                className="form-input"
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="Precio venta ($) *"
+                                value={newProdPrice}
+                                onChange={e => setNewProdPrice(normalizeMoneyInput(e.target.value))}
+                                onBlur={() => setNewProdPrice(prev => formatMoneyOnBlur(prev))}
+                            />
+                            <input
+                                className="form-input"
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="Costo (Opcional)"
+                                value={newProdCost}
+                                onChange={e => setNewProdCost(normalizeMoneyInput(e.target.value))}
+                                onBlur={() => setNewProdCost(prev => formatMoneyOnBlur(prev))}
+                            />
+                        </div>
+                        <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', cursor: 'pointer'}}>
+                            <input type="checkbox" checked={newProdTrackStock} onChange={e => setNewProdTrackStock(e.target.checked)} />
+                            Controlar stock / inventario disponible
+                        </label>
+                        {newProdTrackStock && (
+                            <input className="form-input" type="number" min={0} placeholder="Stock inicial (unidades)" value={newProdStock} onChange={e => setNewProdStock(e.target.value)} />
+                        )}
+                        <button className="btn-primary" style={{width: '100%'}} onClick={handleCreateProduct}>
+                            <Plus size={16} style={{marginRight: '8px'}} /> Registrar Producto
+                        </button>
+                    </div>
+
+                    <div className="card">
+                        <h3 style={{marginTop: 0, marginBottom: '16px'}}>Catálogo de Productos ({products.length})</h3>
+                        <div className="table-container">
+                            <table className="table">
+                                <thead>
+                                    <tr>
+                                        <th>Producto</th>
+                                        <th>Precio / Stock</th>
+                                        <th>Acciones</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {products.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={3} style={{textAlign: 'center'}} className="text-muted">Aún no hay productos registrados.</td>
+                                        </tr>
+                                    ) : (
+                                        products.map(p => (
+                                            <tr key={p.id}>
+                                                <td style={{opacity: p.isActive ? 1 : 0.5}}>
+                                                    <div style={{fontWeight: 600, textDecoration: p.isActive ? 'none' : 'line-through'}}>{p.name}</div>
+                                                    <span className="badge dark" style={{marginTop: '4px', fontSize: '0.72rem'}}>{p.category}</span>
+                                                </td>
+                                                <td style={{opacity: p.isActive ? 1 : 0.5}}>
+                                                    <div style={{color: '#16a34a', fontWeight: 700}}>${Number(p.price).toFixed(2)}</div>
+                                                    <div style={{fontSize: '0.78rem', color: 'var(--text-muted)'}}>
+                                                        {p.trackStock ? `Stock: ${p.stock} unid.` : 'Sin control de stock'}
+                                                    </div>
+                                                </td>
+                                                <td>
+                                                    <div style={{display: 'flex', gap: '6px'}}>
+                                                        <button
+                                                            className="btn-outline"
+                                                            style={{padding: '4px 8px', fontSize: '0.78rem'}}
+                                                            onClick={() => setEditingProduct({
+                                                                ...p,
+                                                                price: formatMoneyOnBlur(p.price),
+                                                                cost: p.cost !== null && p.cost !== undefined ? formatMoneyOnBlur(p.cost) : '',
+                                                            })}
+                                                            title="Editar precio o stock"
+                                                        >
+                                                            <Edit2 size={14} />
+                                                        </button>
+                                                        <button
+                                                            className="btn-outline"
+                                                            style={{padding: '4px 8px', fontSize: '0.78rem'}}
+                                                            onClick={() => handleToggleProduct(p)}
+                                                        >
+                                                            {p.isActive ? 'Desactivar' : 'Activar'}
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        ))
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {editingProduct && (
+                <div style={{position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.55)', zIndex: 1100, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px'}}>
+                    <div className="card" style={{width: '100%', maxWidth: '420px', margin: 0}}>
+                        <div className="flex-between" style={{marginBottom: '12px'}}>
+                            <h3 style={{margin: 0}}>Editar Producto</h3>
+                            <button className="btn-outline" style={{border: 'none', padding: '4px'}} onClick={() => setEditingProduct(null)}><X size={18} /></button>
+                        </div>
+                        <label style={{display: 'block', fontSize: '0.85rem', marginBottom: '4px'}}>Nombre</label>
+                        <input className="form-input" value={editingProduct.name} onChange={e => setEditingProduct({ ...editingProduct, name: e.target.value })} />
+                        <label style={{display: 'block', fontSize: '0.85rem', marginBottom: '4px'}}>Categoría</label>
+                        <select className="form-input" value={editingProduct.category} onChange={e => setEditingProduct({ ...editingProduct, category: e.target.value })}>
+                            <option value="Bebidas">Bebidas</option>
+                            <option value="Suplementos">Suplementos</option>
+                            <option value="Snacks">Snacks</option>
+                            <option value="Accesorios">Accesorios</option>
+                            <option value="Otros">Otros</option>
+                        </select>
+                        <div style={{display: 'flex', gap: '10px'}}>
+                            <div style={{flex: 1}}>
+                                <label style={{display: 'block', fontSize: '0.85rem', marginBottom: '4px'}}>Precio ($)</label>
+                                <input
+                                    className="form-input"
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={editingProduct.price}
+                                    onChange={e => setEditingProduct({ ...editingProduct, price: normalizeMoneyInput(e.target.value) })}
+                                    onBlur={() => setEditingProduct((prev: any) => prev ? { ...prev, price: formatMoneyOnBlur(prev.price) } : null)}
+                                />
+                            </div>
+                            <div style={{flex: 1}}>
+                                <label style={{display: 'block', fontSize: '0.85rem', marginBottom: '4px'}}>Costo ($)</label>
+                                <input
+                                    className="form-input"
+                                    type="text"
+                                    inputMode="decimal"
+                                    placeholder="Opcional"
+                                    value={editingProduct.cost ?? ''}
+                                    onChange={e => setEditingProduct({ ...editingProduct, cost: normalizeMoneyInput(e.target.value) })}
+                                    onBlur={() => setEditingProduct((prev: any) => prev ? { ...prev, cost: formatMoneyOnBlur(prev.cost) } : null)}
+                                />
+                            </div>
+                        </div>
+                        <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px'}}>
+                            <input type="checkbox" checked={!!editingProduct.trackStock} onChange={e => setEditingProduct({ ...editingProduct, trackStock: e.target.checked })} />
+                            Controlar stock
+                        </label>
+                        {editingProduct.trackStock && (
+                            <>
+                                <label style={{display: 'block', fontSize: '0.85rem', marginBottom: '4px'}}>Stock actual (unidades)</label>
+                                <input className="form-input" type="number" min={0} value={editingProduct.stock ?? 0} onChange={e => setEditingProduct({ ...editingProduct, stock: e.target.value })} />
+                            </>
+                        )}
+                        <div style={{display: 'flex', justifyContent: 'flex-end', gap: '8px'}}>
+                            <button className="btn-outline" onClick={() => setEditingProduct(null)}>Cancelar</button>
+                            <button className="btn-primary" onClick={handleSaveEditProduct}>Guardar</button>
                         </div>
                     </div>
                 </div>
@@ -435,6 +834,159 @@ export default function AdminSettingsScreen() {
                     </div>
                 </div>
             )}
+            {activeTab === 'PRIVACY' && (
+                <div style={{display: 'flex', flexDirection: 'column', gap: '20px'}}>
+                    <div className="grid-cols-2">
+                        <div className="card" style={{margin: 0}}>
+                            <div className="flex-between" style={{marginBottom: '10px'}}>
+                                <h3 style={{margin: 0, display: 'inline-flex', alignItems: 'center', gap: '8px'}}>
+                                    <ShieldCheck size={20} color="var(--primary-color)" /> Retención Biométrica (Art. 10 LOPDP)
+                                </h3>
+                                <button
+                                    type="button"
+                                    className="btn-outline"
+                                    style={{padding: '6px 10px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '5px'}}
+                                    onClick={() => fetchPrivacyData(retentionMonths)}
+                                    disabled={isLoadingPrivacy}
+                                >
+                                    <RefreshCw size={14} className={isLoadingPrivacy ? 'spin-icon' : ''} /> Recalcular
+                                </button>
+                            </div>
+                            <p className="text-muted" style={{fontSize: '0.86rem', marginTop: 0}}>
+                                Los pagos contables se conservan 7 años (SRI), pero los vectores faciales y fotografías de clientes inactivos no deben guardarse indefinidamente.
+                            </p>
+
+                            <label style={{display: 'block', fontSize: '0.86rem', fontWeight: 600, marginBottom: '6px'}}>
+                                Plazo de inactividad para depuración biométrica:
+                            </label>
+                            <div style={{display: 'flex', gap: '10px', marginBottom: '14px'}}>
+                                <select
+                                    className="form-input"
+                                    style={{marginBottom: 0, flex: 1}}
+                                    value={retentionMonths}
+                                    onChange={(e) => {
+                                        const m = Number(e.target.value);
+                                        setRetentionMonths(m);
+                                        fetchPrivacyData(m);
+                                    }}
+                                >
+                                    <option value={6}>Más de 6 meses sin membresía vigente</option>
+                                    <option value={12}>Más de 12 meses sin membresía vigente (Recomendado)</option>
+                                    <option value={18}>Más de 18 meses sin membresía vigente</option>
+                                    <option value={24}>Más de 24 meses sin membresía vigente</option>
+                                </select>
+                            </div>
+
+                            {inactiveSummary && (
+                                <div style={{padding: '12px', borderRadius: '8px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', marginBottom: '14px', fontSize: '0.86rem'}}>
+                                    <div>Fecha de corte: <strong>{inactiveSummary.cutoffDate}</strong></div>
+                                    <div>Clientes con foto o plantilla facial: <strong>{inactiveSummary.totalWithBiometricsOrPhoto}</strong></div>
+                                    <div style={{marginTop: '4px', color: inactiveSummary.eligibleForPurge > 0 ? '#b45309' : '#166534', fontWeight: 700}}>
+                                        Elegibles para purga biométrica: {inactiveSummary.eligibleForPurge}
+                                    </div>
+                                </div>
+                            )}
+
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                style={{width: '100%', gap: '8px', opacity: (!inactiveSummary || inactiveSummary.eligibleForPurge === 0 || isPurging) ? 0.6 : 1}}
+                                disabled={!inactiveSummary || inactiveSummary.eligibleForPurge === 0 || isPurging}
+                                onClick={handlePurgeInactiveBiometrics}
+                            >
+                                <AlertTriangle size={16} />
+                                {isPurging ? 'Purgando...' : `Purgar biometría de ${inactiveSummary?.eligibleForPurge ?? 0} inactivos`}
+                            </button>
+                        </div>
+
+                        <div className="card" style={{margin: 0}}>
+                            <h3 style={{marginTop: 0, marginBottom: '10px'}}>Política de Privacidad y Controles LOPDP</h3>
+                            <p className="text-muted" style={{fontSize: '0.86rem', marginTop: 0}}>
+                                Versión activa de la política: <strong>v{PRIVACY_POLICY_VERSION}</strong>.
+                            </p>
+                            <ul style={{fontSize: '0.85rem', color: 'var(--text-muted)', paddingLeft: '18px', lineHeight: 1.6, marginBottom: '16px'}}>
+                                <li>Consentimiento unificado de datos personales e imagen/reconocimiento facial registrado con fecha y versión (con opción de revocación biométrica individual).</li>
+                                <li>Validación obligatoria de representante legal para menores de 18 años (Art. 21 LOPDP).</li>
+                                <li>Exportación de datos personales (JSON / PDF) y revocación biométrica individual en <em>Todos los Clientes</em>.</li>
+                                <li>Eliminación LOPDP (Art. 15) anonimiza ficha, fecha de nacimiento e historial de accesos.</li>
+                                <li>Métricas enviadas a IA de marketing 100% agregadas y anónimas.</li>
+                            </ul>
+                            <button
+                                type="button"
+                                className="btn-outline"
+                                style={{display: 'inline-flex', alignItems: 'center', gap: '6px'}}
+                                onClick={() => setShowPrivacyModal(true)}
+                            >
+                                <ShieldCheck size={16} /> Ver Política de Privacidad Completa
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="card" style={{margin: 0}}>
+                        <div className="flex-between" style={{marginBottom: '12px'}}>
+                            <h3 style={{margin: 0}}>Registro de Auditoría LOPDP (Últimos {auditLogs.length} eventos)</h3>
+                            <button
+                                type="button"
+                                className="btn-outline"
+                                style={{padding: '5px 10px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '5px'}}
+                                onClick={() => fetchPrivacyData(retentionMonths)}
+                                disabled={isLoadingPrivacy}
+                            >
+                                <RefreshCw size={14} className={isLoadingPrivacy ? 'spin-icon' : ''} /> Actualizar
+                            </button>
+                        </div>
+
+                        <div className="table-container">
+                            <table className="table">
+                                <thead>
+                                    <tr>
+                                        <th>Fecha y Hora</th>
+                                        <th>Acción</th>
+                                        <th>Tabla / ID</th>
+                                        <th>Usuario</th>
+                                        <th>Detalle (sin PII)</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {auditLogs.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={5} style={{textAlign: 'center'}} className="text-muted">
+                                                Aún no hay eventos de auditoría registrados.
+                                            </td>
+                                        </tr>
+                                    ) : (
+                                        auditLogs.map((log) => (
+                                            <tr key={log.id}>
+                                                <td style={{fontSize: '0.82rem', whiteSpace: 'nowrap'}}>
+                                                    {log.performedAt ? new Date(log.performedAt).toLocaleString('es-EC') : '—'}
+                                                </td>
+                                                <td>
+                                                    <span className={`badge ${log.action === 'LOPDP_DELETE' || log.action === 'BIOMETRIC_REVOKE' || log.action === 'BIOMETRIC_PURGE' ? 'danger' : log.action === 'LOPDP_EXPORT' ? 'success' : 'dark'}`}>
+                                                        {log.action}
+                                                    </span>
+                                                </td>
+                                                <td style={{fontSize: '0.82rem'}}>
+                                                    {log.tableName} #{log.recordId}
+                                                </td>
+                                                <td style={{fontSize: '0.82rem', fontWeight: 500}}>
+                                                    {log.performedByLabel || `#${log.performedBy}`}
+                                                </td>
+                                                <td style={{fontSize: '0.76rem', fontFamily: 'monospace', maxWidth: '300px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}} title={log.newData || ''}>
+                                                    {log.newData || '—'}
+                                                </td>
+                                            </tr>
+                                        ))
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {activeTab === 'OPERATIONS' && (
+                <OperationsBackupTab />
+            )}
+            <PrivacyPolicyModal isOpen={showPrivacyModal} onClose={() => setShowPrivacyModal(false)} />
         </div>
     );
 }

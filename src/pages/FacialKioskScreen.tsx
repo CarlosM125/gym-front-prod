@@ -25,6 +25,13 @@ import {
 import { apiClient } from '../api/client';
 import gymLogo from '../assets/logo gym.jpeg';
 import { compressImage } from '../utils/imageCompressor';
+import { isMinorBirthDate } from '../utils/dateUtils';
+import {
+    saveSanitizedGalleryCache,
+    loadSanitizedGalleryCache,
+    clearKioskGalleryCache,
+} from '../utils/kioskCache';
+import { PRIVACY_POLICY_VERSION } from '../constants/privacyPolicy';
 import {
     loadFaceModels,
     detectFaceFromVideo,
@@ -40,13 +47,16 @@ import {
 interface FaceGalleryApiItem {
     id: number;
     fullName: string;
-    documentId: string;
+    documentId?: string;
     pinZkteco?: number;
     profileImageUrl?: string;
     faceDescriptor?: string;
     currentPlanName?: string;
     currentStartDate?: string;
     currentEndDate?: string;
+    maxEntries?: number | null;
+    entriesUsed?: number | null;
+    entriesRemaining?: number | null;
     membershipStatus?: string;
 }
 
@@ -57,11 +67,16 @@ interface AccessCheckResult {
     pinZkteco?: number;
     profileImageUrl?: string;
     homeBranchName?: string;
-    accessStatus: 'ACTIVE' | 'EXPIRING_SOON' | 'EXPIRED' | 'NO_MEMBERSHIP' | 'NOT_FOUND';
+    accessStatus: 'ACTIVE' | 'EXPIRING_SOON' | 'EXPIRED' | 'NO_ENTRIES' | 'NO_MEMBERSHIP' | 'NOT_FOUND';
     planName?: string;
     startDate?: string;
     endDate?: string;
     daysRemaining?: number | null;
+    maxEntries?: number | null;
+    entriesUsed?: number | null;
+    entriesRemaining?: number | null;
+    entryCounted?: boolean;
+    alreadyEnteredToday?: boolean;
     message: string;
     checkedAt?: string;
     similarity?: number;
@@ -75,6 +90,9 @@ interface AccessLogItem {
     profileImageUrl?: string;
     accessStatus: string;
     daysRemaining?: number | null;
+    maxEntries?: number | null;
+    entriesRemaining?: number | null;
+    entryCounted?: boolean;
     planName?: string;
     source?: string;
     checkedAt: string;
@@ -83,6 +101,7 @@ interface AccessLogItem {
 interface KioskSettings {
     settingsVersion: number;
     warningDays: number;
+    warningEntries: number;
     displaySeconds: number;
     matchThreshold: number;
     soundEnabled: boolean;
@@ -95,6 +114,7 @@ interface KioskSettings {
 const DEFAULT_SETTINGS: KioskSettings = {
     settingsVersion: 2,
     warningDays: 5,
+    warningEntries: 3,
     displaySeconds: 5,
     matchThreshold: 0.42,
     soundEnabled: true,
@@ -137,7 +157,7 @@ function formatDateSpanish(dateStr?: string | null): string {
     const parts = dateStr.split('-');
     if (parts.length !== 3) return dateStr;
     const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-    return d.toLocaleDateString('es-EC', { day: 'numeric', month: 'long', year: 'numeric' });
+    return d.toLocaleDateString('es-EC', { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
 function formatTimeShort(iso?: string): string {
@@ -147,7 +167,12 @@ function formatTimeShort(iso?: string): string {
     return d.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit' });
 }
 
-function computeLocalOptimisticResult(entry: EnrolledGalleryEntry, warningDays: number, distance: number): AccessCheckResult {
+function computeLocalOptimisticResult(
+    entry: EnrolledGalleryEntry,
+    warningDays: number,
+    warningEntries: number,
+    distance: number
+): AccessCheckResult {
     const similarity = Math.max(0, Math.min(100, Math.round((1 - distance) * 100)));
     if (!entry.currentEndDate) {
         return {
@@ -169,19 +194,35 @@ function computeLocalOptimisticResult(entry: EnrolledGalleryEntry, warningDays: 
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const daysRemaining = Math.round((endDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
+    const maxEntries = entry.maxEntries ?? null;
+    const entriesUsed = entry.entriesUsed ?? 0;
+    const entriesRemaining = maxEntries != null ? Math.max(0, maxEntries - entriesUsed) : null;
+
     let accessStatus: AccessCheckResult['accessStatus'] = 'ACTIVE';
     let message = '¡Bienvenido! Membresía vigente';
 
-    if (daysRemaining < 0) {
+    if (daysRemaining <= 0) {
         accessStatus = 'EXPIRED';
-        const abs = Math.abs(daysRemaining);
-        message = `Membresía vencida hace ${abs} ${abs === 1 ? 'día' : 'días'}`;
-    } else if (daysRemaining === 0) {
+        if (daysRemaining === 0) {
+            message = '¡Tu membresía vence hoy! — Debes renovar hoy para entrenar';
+        } else {
+            const abs = Math.abs(daysRemaining);
+            message = abs === 1 ? 'Membresía vencida — Venció ayer' : `Membresía vencida hace ${abs} días`;
+        }
+    } else if (maxEntries != null && entriesUsed >= maxEntries) {
+        accessStatus = 'NO_ENTRIES';
+        message = `Cupos agotados (ya usaste ${entriesUsed} de ${maxEntries} ingresos)`;
+    } else if (daysRemaining === 1) {
         accessStatus = 'EXPIRING_SOON';
-        message = '¡Atención! Tu membresía vence HOY';
+        message = '¡Hoy es tu último día de entrenamiento! — Tu pago vence mañana';
+    } else if (entriesRemaining != null && entriesRemaining <= warningEntries) {
+        accessStatus = 'EXPIRING_SOON';
+        message = entriesRemaining === 1
+            ? '¡Pocos ingresos! Te queda 1 ingreso más'
+            : `¡Pocos ingresos! Te quedan ${entriesRemaining} ingresos`;
     } else if (daysRemaining <= warningDays) {
         accessStatus = 'EXPIRING_SOON';
-        message = `¡Cerca de caducar! Te ${daysRemaining === 1 ? 'queda 1 día' : `quedan ${daysRemaining} días`}`;
+        message = `¡Cerca de caducar! Tu membresía vence en ${daysRemaining} días`;
     }
 
     return {
@@ -195,6 +236,9 @@ function computeLocalOptimisticResult(entry: EnrolledGalleryEntry, warningDays: 
         startDate: entry.currentStartDate,
         endDate: entry.currentEndDate,
         daysRemaining,
+        maxEntries,
+        entriesUsed,
+        entriesRemaining,
         message,
         similarity,
     };
@@ -249,6 +293,7 @@ export default function FacialKioskScreen() {
     const [enrollResults, setEnrollResults] = useState<any[]>([]);
     const [selectedEnrollCustomer, setSelectedEnrollCustomer] = useState<any | null>(null);
     const [enrollUpdatePhoto, setEnrollUpdatePhoto] = useState(true);
+    const [enrollBiometricConsent, setEnrollBiometricConsent] = useState(false);
     const [isEnrolling, setIsEnrolling] = useState(false);
     const [enrollFeedback, setEnrollFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -302,6 +347,9 @@ export default function FacialKioskScreen() {
                     currentPlanName: item.currentPlanName,
                     currentStartDate: item.currentStartDate,
                     currentEndDate: item.currentEndDate,
+                    maxEntries: item.maxEntries,
+                    entriesUsed: item.entriesUsed,
+                    entriesRemaining: item.entriesRemaining,
                     membershipStatus: item.membershipStatus,
                 });
             }
@@ -346,15 +394,8 @@ export default function FacialKioskScreen() {
                     if (serverVersion) {
                         lastVersionRef.current = serverVersion;
                     }
-                    // Persist local cache so Kiosk scans immediately even while Render wakes up
-                    try {
-                        localStorage.setItem('gym_kiosk_gallery_cache', JSON.stringify(rawItems));
-                        if (serverVersion) {
-                            localStorage.setItem('gym_kiosk_gallery_version', serverVersion);
-                        }
-                    } catch {
-                        // ignore localStorage quota errors
-                    }
+                    // Persist sanitized local cache (omits cédula/documentId per LOPDP Art. 10 & 37)
+                    saveSanitizedGalleryCache(rawItems, serverVersion);
                 }
 
                 if (pendingRes.data.success) {
@@ -369,10 +410,16 @@ export default function FacialKioskScreen() {
             } catch (err: any) {
                 const status = err?.response?.status;
                 if (status === 401 || status === 403) {
+                    // LOPDP Art. 37: Immediately wipe local biometric cache & in-memory gallery on auth/key revocation
+                    clearKioskGalleryCache();
+                    galleryRef.current = [];
+                    lastVersionRef.current = null;
+                    setEnrolledCount(0);
+                    setUsingCachedGallery(false);
                     setAuthError(
                         isPermanentKiosk
-                            ? 'La llave de Kiosco fue revocada o es inválida. Pide un nuevo enlace en Ajustes / Admin.'
-                            : 'Tu sesión venció. Inicia sesión nuevamente o vincula una Llave de Kiosco permanente en Ajustes / Admin.'
+                            ? 'La llave de Kiosco fue revocada o es inválida. Se limpió la caché facial local. Pide un nuevo enlace en Ajustes / Admin.'
+                            : 'Tu sesión venció. Se limpió la caché facial local. Inicia sesión nuevamente o vincula una Llave de Kiosco permanente en Ajustes / Admin.'
                     );
                 } else if (galleryRef.current.length > 0) {
                     setUsingCachedGallery(true);
@@ -389,20 +436,12 @@ export default function FacialKioskScreen() {
     useEffect(() => {
         let active = true;
 
-        // 1. Hydrate local cache immediately so scanning works even while Render cold-starts
-        try {
-            const cachedRaw = localStorage.getItem('gym_kiosk_gallery_cache');
-            const cachedVersion = localStorage.getItem('gym_kiosk_gallery_version');
-            if (cachedRaw) {
-                const parsedItems = JSON.parse(cachedRaw) as FaceGalleryApiItem[];
-                if (Array.isArray(parsedItems) && parsedItems.length > 0) {
-                    applyGalleryItems(parsedItems);
-                    lastVersionRef.current = cachedVersion;
-                    setUsingCachedGallery(true);
-                }
-            }
-        } catch {
-            // ignore corrupted cache
+        // 1. Hydrate sanitized local cache immediately so scanning works even while Render cold-starts
+        const { items: cachedItems, version: cachedVersion } = loadSanitizedGalleryCache();
+        if (cachedItems.length > 0) {
+            applyGalleryItems(cachedItems);
+            lastVersionRef.current = cachedVersion;
+            setUsingCachedGallery(true);
         }
 
         loadFaceModels('live')
@@ -494,8 +533,9 @@ export default function FacialKioskScreen() {
     const verifyCustomerLive = useCallback(
         async (entry: EnrolledGalleryEntry, distance: number) => {
             const warningDays = settingsRef.current.warningDays;
+            const warningEntries = settingsRef.current.warningEntries ?? 3;
             // 1. Show instant feedback immediately from cached gallery
-            const optimistic = computeLocalOptimisticResult(entry, warningDays, distance);
+            const optimistic = computeLocalOptimisticResult(entry, warningDays, warningEntries, distance);
             displayResult(optimistic, true);
 
             // 2. Confirm live status with backend & log attendance
@@ -505,13 +545,19 @@ export default function FacialKioskScreen() {
                     source: 'PC_KIOSK',
                     confidence: Number((1 - distance).toFixed(4)),
                     warningDays,
+                    warningEntries,
                 });
                 if (res.data.success && res.data.data) {
                     const liveData: AccessCheckResult = {
                         ...res.data.data,
                         similarity: optimistic.similarity,
                     };
-                    // If backend status changed (e.g. renewed moments ago), update screen smoothly
+                    // Sync updated entriesUsed right into local gallery cache!
+                    if (liveData.entriesUsed != null) {
+                        entry.entriesUsed = liveData.entriesUsed;
+                        entry.entriesRemaining = liveData.entriesRemaining ?? null;
+                    }
+                    // If backend status changed (e.g. renewed moments ago or entries counted), update screen smoothly
                     const statusChanged = liveData.accessStatus !== optimistic.accessStatus;
                     setActiveResult(liveData);
                     if (statusChanged && settingsRef.current.soundEnabled) {
@@ -722,6 +768,7 @@ export default function FacialKioskScreen() {
                                 const optimistic = computeLocalOptimisticResult(
                                     match.entry,
                                     settingsRef.current.warningDays,
+                                    settingsRef.current.warningEntries ?? 3,
                                     match.distance
                                 );
                                 const boxColor =
@@ -823,6 +870,22 @@ export default function FacialKioskScreen() {
 
     const handleQuickEnrollCapture = async () => {
         if (!selectedEnrollCustomer || !videoRef.current) return;
+        const selectedIsMinorWithoutRep =
+            isMinorBirthDate(selectedEnrollCustomer.birthDate) && !selectedEnrollCustomer.legalRepresentativeConsent;
+        if (selectedIsMinorWithoutRep) {
+            setEnrollFeedback({
+                type: 'err',
+                text: 'Cliente menor de edad sin autorización del representante legal (Art. 21 LOPDP). Regístrela primero en Todos los Clientes.',
+            });
+            return;
+        }
+        if (!enrollBiometricConsent) {
+            setEnrollFeedback({
+                type: 'err',
+                text: 'Debes confirmar la autorización expresa de datos biométricos del cliente antes de capturar su rostro (Art. 25 LOPDP).',
+            });
+            return;
+        }
         const video = videoRef.current;
         if (video.videoWidth === 0) {
             setEnrollFeedback({ type: 'err', text: 'La cámara no está lista.' });
@@ -879,6 +942,8 @@ export default function FacialKioskScreen() {
             const saveRes = await apiClient.put(`/customers/${selectedEnrollCustomer.id}/face-descriptor`, {
                 faceDescriptor: serializeDescriptor(extraction.descriptor),
                 profileImageUrl: uploadedUrl,
+                biometricConsentGiven: true,
+                privacyPolicyVersion: PRIVACY_POLICY_VERSION,
             });
 
             if (saveRes.data.success) {
@@ -908,6 +973,7 @@ export default function FacialKioskScreen() {
                 documentId: manualDoc.trim(),
                 source: 'MANUAL',
                 warningDays: settings.warningDays,
+                warningEntries: settings.warningEntries ?? 3,
             });
             if (res.data.success && res.data.data) {
                 setShowManualModal(false);
@@ -947,6 +1013,8 @@ export default function FacialKioskScreen() {
                 if (extraction.descriptor) {
                     await apiClient.put(`/customers/${item.id}/face-descriptor`, {
                         faceDescriptor: serializeDescriptor(extraction.descriptor),
+                        biometricConsentGiven: true,
+                        privacyPolicyVersion: PRIVACY_POLICY_VERSION,
                     });
                     success++;
                 } else {
@@ -986,20 +1054,41 @@ export default function FacialKioskScreen() {
                     title: 'MEMBRESÍA VIGENTE',
                     icon: <CheckCircle2 size={58} color="#fff" />,
                 };
-            case 'EXPIRING_SOON':
+            case 'EXPIRING_SOON': {
+                let title = 'CERCA DE CADUCAR';
+                if (activeResult?.maxEntries != null && activeResult.entriesRemaining === 0) {
+                    title = 'ÚLTIMO INGRESO';
+                } else if (activeResult?.daysRemaining === 1) {
+                    title = 'ÚLTIMO DÍA';
+                } else if (
+                    activeResult?.maxEntries != null &&
+                    activeResult.entriesRemaining != null &&
+                    activeResult.entriesRemaining <= (settings.warningEntries ?? 3)
+                ) {
+                    title = 'POCOS INGRESOS';
+                }
                 return {
                     bg: 'linear-gradient(145deg, #92400e 0%, #d97706 100%)',
                     border: '#fbbf24',
                     badgeBg: 'rgba(255,255,255,0.22)',
-                    title: activeResult?.daysRemaining === 0 ? 'VENCE HOY' : 'CERCA DE CADUCAR',
+                    title,
                     icon: <AlertTriangle size={58} color="#fff" />,
                 };
+            }
             case 'EXPIRED':
                 return {
                     bg: 'linear-gradient(145deg, #7f1d1d 0%, #dc2626 100%)',
                     border: '#f87171',
                     badgeBg: 'rgba(255,255,255,0.2)',
-                    title: 'MEMBRESÍA VENCIDA',
+                    title: activeResult?.daysRemaining === 0 ? 'VENCE HOY — DEBE PAGAR' : 'MEMBRESÍA VENCIDA',
+                    icon: <XCircle size={58} color="#fff" />,
+                };
+            case 'NO_ENTRIES':
+                return {
+                    bg: 'linear-gradient(145deg, #7f1d1d 0%, #dc2626 100%)',
+                    border: '#f87171',
+                    badgeBg: 'rgba(255,255,255,0.2)',
+                    title: 'CUPOS AGOTADOS',
                     icon: <XCircle size={58} color="#fff" />,
                 };
             case 'NO_MEMBERSHIP':
@@ -1026,14 +1115,20 @@ export default function FacialKioskScreen() {
     const getLogDotColor = (status: string) => {
         if (status === 'ACTIVE') return '#22c55e';
         if (status === 'EXPIRING_SOON') return '#f59e0b';
-        if (status === 'EXPIRED' || status === 'NO_MEMBERSHIP') return '#ef4444';
+        if (status === 'EXPIRED' || status === 'NO_ENTRIES' || status === 'NO_MEMBERSHIP') return '#ef4444';
         return '#94a3b8';
     };
 
-    const getLogBadgeLabel = (status: string, days?: number | null) => {
+    const getLogBadgeLabel = (status: string, days?: number | null, entriesRemaining?: number | null, maxEntries?: number | null) => {
+        if (status === 'NO_ENTRIES') return '0 cupos';
+        if (status === 'EXPIRED') return days === 0 ? 'Paga hoy' : days === -1 ? 'Venció ayer' : 'Vencida';
+        if (status === 'NO_MEMBERSHIP') return 'Sin plan';
+        if (maxEntries != null && entriesRemaining != null) {
+            return `${entriesRemaining}/${maxEntries} ing.`;
+        }
+        if (days === 1) return 'Último día';
+        if (status === 'EXPIRING_SOON' && days != null) return `En ${days}d`;
         if (status === 'ACTIVE') return days != null ? `${days}d` : 'Vigente';
-        if (status === 'EXPIRING_SOON') return days === 0 ? 'Vence hoy' : `${days}d`;
-        if (status === 'EXPIRED') return 'Vencida';
         return 'Sin plan';
     };
 
@@ -1155,6 +1250,7 @@ export default function FacialKioskScreen() {
                         onClick={() => {
                             setEnrollFeedback(null);
                             setSelectedEnrollCustomer(null);
+                            setEnrollBiometricConsent(false);
                             setEnrollSearch('');
                             setShowEnrollModal(true);
                         }}
@@ -1304,6 +1400,7 @@ export default function FacialKioskScreen() {
                     <button
                         onClick={() => {
                             localStorage.removeItem('gym_kiosk_key');
+                            clearKioskGalleryCache();
                             navigate('/login');
                         }}
                         style={{
@@ -1560,7 +1657,7 @@ export default function FacialKioskScreen() {
                                         </div>
                                     </div>
 
-                                    {/* Big Days Counter Box */}
+                                    {/* Big Days / Entries Counter Box */}
                                     <div
                                         style={{
                                             width: '100%',
@@ -1570,18 +1667,70 @@ export default function FacialKioskScreen() {
                                             backdropFilter: 'blur(8px)',
                                         }}
                                     >
-                                        {activeResult.daysRemaining != null ? (
+                                        {activeResult.maxEntries != null && activeResult.accessStatus !== 'EXPIRED' ? (
                                             <>
-                                                <div style={{ fontSize: '2.2rem', fontWeight: 900, lineHeight: 1.1 }}>
-                                                    {activeResult.daysRemaining > 0
-                                                        ? `${activeResult.daysRemaining} ${activeResult.daysRemaining === 1 ? 'DÍA RESTANTE' : 'DÍAS RESTANTES'}`
-                                                        : activeResult.daysRemaining === 0
-                                                        ? '¡VENCE HOY!'
-                                                        : `VENCIDA HACE ${Math.abs(activeResult.daysRemaining)} ${Math.abs(activeResult.daysRemaining) === 1 ? 'DÍA' : 'DÍAS'}`}
+                                                <div style={{ fontSize: '1.95rem', fontWeight: 900, lineHeight: 1.12 }}>
+                                                    {activeResult.accessStatus === 'NO_ENTRIES'
+                                                        ? '0 INGRESOS DISPONIBLES'
+                                                        : activeResult.entriesRemaining === 0
+                                                        ? 'HOY ES TU ÚLTIMO INGRESO'
+                                                        : activeResult.entriesRemaining === 1
+                                                        ? 'TE QUEDA 1 INGRESO MÁS'
+                                                        : `TE QUEDAN ${activeResult.entriesRemaining} INGRESOS`}
                                                 </div>
-                                                <div style={{ fontSize: '1rem', marginTop: '6px', opacity: 0.92 }}>
-                                                    {activeResult.daysRemaining >= 0 ? 'Vence el ' : 'Venció el '}
-                                                    <strong>{formatDateSpanish(activeResult.endDate)}</strong>
+                                                <div style={{ fontSize: '0.96rem', marginTop: '7px', opacity: 0.94 }}>
+                                                    Usados: <strong>{activeResult.entriesUsed ?? 0} de {activeResult.maxEntries}</strong>
+                                                    {activeResult.accessStatus !== 'NO_ENTRIES' ? ' (incluyendo hoy)' : ''}
+                                                    {activeResult.endDate && (
+                                                        <>
+                                                            {' • '}
+                                                            {activeResult.daysRemaining === 0
+                                                                ? 'Vence hoy — debes renovar'
+                                                                : activeResult.daysRemaining === 1
+                                                                ? `Hoy es tu último día (pago: ${formatDateSpanish(activeResult.endDate)})`
+                                                                : `Fecha de pago: ${formatDateSpanish(activeResult.endDate)}`}
+                                                        </>
+                                                    )}
+                                                </div>
+                                                {activeResult.alreadyEnteredToday && (
+                                                    <div style={{ fontSize: '0.82rem', marginTop: '6px', opacity: 0.9, fontWeight: 600 }}>
+                                                        ✓ Ingreso de hoy ya registrado (no descuenta otro cupo)
+                                                    </div>
+                                                )}
+                                            </>
+                                        ) : activeResult.daysRemaining != null ? (
+                                            <>
+                                                <div style={{ fontSize: '2.05rem', fontWeight: 900, lineHeight: 1.12 }}>
+                                                    {activeResult.daysRemaining > 1
+                                                        ? activeResult.accessStatus === 'EXPIRING_SOON'
+                                                            ? `VENCE EN ${activeResult.daysRemaining} DÍAS`
+                                                            : `TE QUEDAN ${activeResult.daysRemaining} DÍAS`
+                                                        : activeResult.daysRemaining === 1
+                                                        ? 'HOY ES TU ÚLTIMO DÍA'
+                                                        : activeResult.daysRemaining === 0
+                                                        ? 'HOY DEBES RENOVAR'
+                                                        : activeResult.daysRemaining === -1
+                                                        ? 'VENCIÓ AYER'
+                                                        : `VENCIDA HACE ${Math.abs(activeResult.daysRemaining)} DÍAS`}
+                                                </div>
+                                                <div style={{ fontSize: '0.98rem', marginTop: '7px', opacity: 0.94 }}>
+                                                    {activeResult.daysRemaining > 1 ? (
+                                                        <>
+                                                            Próxima fecha de pago: <strong>{formatDateSpanish(activeResult.endDate)}</strong>
+                                                        </>
+                                                    ) : activeResult.daysRemaining === 1 ? (
+                                                        <>
+                                                            Puedes entrenar hoy — tu pago vence mañana (<strong>{formatDateSpanish(activeResult.endDate)}</strong>)
+                                                        </>
+                                                    ) : activeResult.daysRemaining === 0 ? (
+                                                        <>
+                                                            Tu mensualidad venció hoy (<strong>{formatDateSpanish(activeResult.endDate)}</strong>) — Renueva en recepción para entrenar
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            Tu fecha de pago fue el <strong>{formatDateSpanish(activeResult.endDate)}</strong>
+                                                        </>
+                                                    )}
                                                 </div>
                                             </>
                                         ) : (
@@ -1605,6 +1754,7 @@ export default function FacialKioskScreen() {
                                             setActiveResult(null);
                                             setEnrollFeedback(null);
                                             setSelectedEnrollCustomer(null);
+                                            setEnrollBiometricConsent(false);
                                             setShowEnrollModal(true);
                                         }}
                                         style={{
@@ -1858,7 +2008,7 @@ export default function FacialKioskScreen() {
                                                             color: getLogDotColor(log.accessStatus),
                                                         }}
                                                     >
-                                                        {getLogBadgeLabel(log.accessStatus, log.daysRemaining)}
+                                                        {getLogBadgeLabel(log.accessStatus, log.daysRemaining, log.entriesRemaining, log.maxEntries)}
                                                     </span>
                                                     <span style={{ fontSize: '0.76rem', color: 'rgba(255,255,255,0.5)' }}>
                                                         {formatTimeShort(log.checkedAt)}
@@ -1908,6 +2058,18 @@ export default function FacialKioskScreen() {
                             max={15}
                             value={settings.warningDays}
                             onChange={(e) => setSettings((s) => ({ ...s, warningDays: Number(e.target.value) }))}
+                            style={{ width: '100%', marginBottom: '16px' }}
+                        />
+
+                        <label style={{ display: 'block', fontSize: '0.88rem', fontWeight: 600, marginBottom: '4px' }}>
+                            Avisar "Pocos ingresos" en planes por cupo cuando queden: <strong>{settings.warningEntries} ingresos</strong>
+                        </label>
+                        <input
+                            type="range"
+                            min={1}
+                            max={10}
+                            value={settings.warningEntries}
+                            onChange={(e) => setSettings((s) => ({ ...s, warningEntries: Number(e.target.value) }))}
                             style={{ width: '100%', marginBottom: '16px' }}
                         />
 
@@ -2015,6 +2177,7 @@ export default function FacialKioskScreen() {
                                             key={c.id}
                                             onClick={() => {
                                                 setSelectedEnrollCustomer(c);
+                                                setEnrollBiometricConsent(Boolean(c.biometricConsentGiven || c.consentGiven));
                                                 setEnrollFeedback(null);
                                             }}
                                             style={{
@@ -2047,14 +2210,33 @@ export default function FacialKioskScreen() {
                                 <div style={{ fontWeight: 700, marginBottom: '6px' }}>
                                     Seleccionado: {selectedEnrollCustomer.fullName}
                                 </div>
-                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', cursor: 'pointer' }}>
-                                    <input
-                                        type="checkbox"
-                                        checked={enrollUpdatePhoto}
-                                        onChange={(e) => setEnrollUpdatePhoto(e.target.checked)}
-                                    />
-                                    Guardar también esta captura como su foto de perfil
-                                </label>
+                                {isMinorBirthDate(selectedEnrollCustomer.birthDate) && !selectedEnrollCustomer.legalRepresentativeConsent ? (
+                                    <div style={{ padding: '8px 10px', borderRadius: '6px', backgroundColor: '#fffbeb', border: '1px solid #f59e0b', color: '#92400e', fontSize: '0.82rem', marginBottom: '8px' }}>
+                                        <strong>Bloqueado (Art. 21 LOPDP):</strong> Cliente menor de edad sin autorización del representante legal registrada. Edita su ficha en <em>Todos los Clientes</em> para registrar al representante primero.
+                                    </div>
+                                ) : (
+                                    <>
+                                        <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.84rem', cursor: 'pointer', marginBottom: '8px' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={enrollBiometricConsent}
+                                                onChange={(e) => setEnrollBiometricConsent(e.target.checked)}
+                                                style={{ marginTop: '2px' }}
+                                            />
+                                            <span>
+                                                El cliente acepta la Política de Privacidad y el uso de su fotografía / reconocimiento facial para control de acceso (LOPDP). *
+                                            </span>
+                                        </label>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem', cursor: 'pointer' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={enrollUpdatePhoto}
+                                                onChange={(e) => setEnrollUpdatePhoto(e.target.checked)}
+                                            />
+                                            Guardar también esta captura como su foto de perfil
+                                        </label>
+                                    </>
+                                )}
                             </div>
                         )}
 
@@ -2080,7 +2262,12 @@ export default function FacialKioskScreen() {
                             </button>
                             <button
                                 className="btn-primary"
-                                disabled={!selectedEnrollCustomer || isEnrolling}
+                                disabled={
+                                    !selectedEnrollCustomer ||
+                                    isEnrolling ||
+                                    !enrollBiometricConsent ||
+                                    (isMinorBirthDate(selectedEnrollCustomer.birthDate) && !selectedEnrollCustomer.legalRepresentativeConsent)
+                                }
                                 onClick={handleQuickEnrollCapture}
                                 style={{ gap: '6px' }}
                             >

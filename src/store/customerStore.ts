@@ -20,8 +20,18 @@ export interface Customer {
     currentPlanName?: string;
     currentStartDate?: string;
     currentEndDate?: string;
+    currentMaxEntries?: number | null;
+    currentEntriesUsed?: number | null;
+    currentEntriesRemaining?: number | null;
     membershipStatus?: string;
     consentGiven?: boolean;
+    consentGivenAt?: string;
+    biometricConsentGiven?: boolean;
+    biometricConsentAt?: string;
+    privacyPolicyVersion?: string;
+    legalRepresentativeName?: string;
+    legalRepresentativeDoc?: string;
+    legalRepresentativeConsent?: boolean;
 }
 
 export interface PageData<T> {
@@ -42,6 +52,8 @@ interface CustomerState {
     fetchCustomersPaged: (page: number, size: number, search?: string, filterStatus?: string) => Promise<void>;
     fetchCustomerByDocId: (docId: string) => Promise<Customer | null>;
     updateCustomer: (id: number, data: Partial<Customer>) => Promise<boolean>;
+    revokeBiometrics: (id: number) => Promise<Customer | null>;
+    exportCustomerData: (id: number) => Promise<any | null>;
 }
 
 export const useCustomerStore = create<CustomerState>((set, get) => ({
@@ -131,6 +143,40 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
         } catch (error: any) {
             set({ error: error.response?.data?.message || 'Error updating customer', isLoading: false });
             return false;
+        }
+    },
+
+    revokeBiometrics: async (id: number) => {
+        set({ isLoading: true, error: null });
+        try {
+            const response = await apiClient.delete<ApiResponse<Customer>>(`/customers/${id}/biometrics`);
+            if (response.data.success) {
+                const updatedCustomer = response.data.data;
+                set(state => ({
+                    customers: state.customers.map(c => c.id === id ? updatedCustomer : c),
+                    isLoading: false
+                }));
+                return updatedCustomer;
+            } else {
+                set({ error: response.data.message, isLoading: false });
+                return null;
+            }
+        } catch (error: any) {
+            set({ error: error.response?.data?.message || 'Error revocando datos biométricos', isLoading: false });
+            return null;
+        }
+    },
+
+    exportCustomerData: async (id: number) => {
+        try {
+            const response = await apiClient.get<ApiResponse<any>>(`/customers/${id}/export`);
+            if (response.data.success) {
+                return response.data.data;
+            }
+            return null;
+        } catch (error: any) {
+            set({ error: error.response?.data?.message || 'Error exportando datos del cliente' });
+            return null;
         }
     }
 }));

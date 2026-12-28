@@ -12,6 +12,12 @@ import MembershipPOSScreen from './pages/MembershipPOSScreen';
 import AnalyticsScreen from './pages/AnalyticsScreen';
 import AdminSettingsScreen from './pages/AdminSettingsScreen';
 import FacialKioskScreen from './pages/FacialKioskScreen';
+import AttendanceScreen from './pages/AttendanceScreen';
+import ProductsCashScreen from './pages/ProductsCashScreen';
+import ExpensesScreen from './pages/ExpensesScreen';
+import PurchasesInventoryScreen from './pages/PurchasesInventoryScreen';
+import PayrollScreen from './pages/PayrollScreen';
+import FinancialPnlScreen from './pages/FinancialPnlScreen';
 
 const PrivateRoute = ({ children, roles }: { children: JSX.Element, roles?: string[] }) => {
     const { user, checkAuth } = useAuthStore();
@@ -73,6 +79,24 @@ function App() {
                 <Route path="clients/new" element={<ClientRegistryScreen />} />
                 <Route path="clients" element={<ClientListScreen />} />
                 <Route path="pos" element={<MembershipPOSScreen />} />
+                <Route path="attendance" element={<AttendanceScreen />} />
+                <Route path="cash-register" element={<ProductsCashScreen />} />
+                <Route path="expenses" element={<ExpensesScreen />} />
+                <Route path="purchases" element={
+                    <PrivateRoute roles={['ADMIN_TI', 'ADMIN_GYM']}>
+                        <PurchasesInventoryScreen />
+                    </PrivateRoute>
+                } />
+                <Route path="payroll" element={
+                    <PrivateRoute roles={['ADMIN_TI', 'ADMIN_GYM']}>
+                        <PayrollScreen />
+                    </PrivateRoute>
+                } />
+                <Route path="pnl" element={
+                    <PrivateRoute roles={['ADMIN_TI', 'ADMIN_GYM']}>
+                        <FinancialPnlScreen />
+                    </PrivateRoute>
+                } />
                 <Route path="analytics" element={
                     <PrivateRoute roles={['ADMIN_TI', 'ADMIN_GYM']}>
                         <AnalyticsScreen />

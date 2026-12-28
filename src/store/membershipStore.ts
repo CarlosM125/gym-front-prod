@@ -25,6 +25,8 @@ export interface CustomerHistory {
     transactionDate: string;
     planName: string;
     amountPaid: number;
+    paymentMethod?: string;
+    recordedBy?: string;
     branchName: string;
 }
 
@@ -34,6 +36,9 @@ export interface MembershipPlan {
     description: string;
     priceAmount: number;
     durationMonths: number;
+    durationDays?: number;
+    durationUnit?: 'MONTHS' | 'DAYS';
+    maxEntries?: number | null;
     isPromotion: boolean;
     isActive: boolean;
 }
@@ -91,7 +96,7 @@ interface MembershipState {
     fetchHistoricalStats: (year: number) => Promise<void>;
     fetchDashboardStats: (filters?: { startDate?: string; endDate?: string; branchId?: number; planId?: number; status?: string; }) => Promise<void>;
     fetchCustomerHistory: (customerId: number) => Promise<CustomerHistory[] | null>;
-    renewMembership: (payload: { customerId?: number; documentId?: string; customerFullName: string; branchId?: number; planId?: number; amountPaid: number; startDate: string; consentGiven?: boolean; }) => Promise<boolean>;
+    renewMembership: (payload: { customerId?: number; documentId?: string; customerFullName: string; branchId?: number; planId?: number; amountPaid: number; paymentMethod?: string; startDate: string; consentGiven?: boolean; privacyPolicyVersion?: string; }) => Promise<boolean>;
     updateMembershipStartDate: (customerId: number, startDate: string) => Promise<boolean>;
 }
 

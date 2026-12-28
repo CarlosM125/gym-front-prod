@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { apiClient, ApiResponse } from '../api/client';
 import { jwtDecode } from 'jwt-decode';
+import { clearKioskGalleryCache } from '../utils/kioskCache';
 
 interface UserAuth {
     token: string;
@@ -49,6 +50,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         localStorage.removeItem('gym_jwt');
         localStorage.removeItem('gym_role');
         localStorage.removeItem('gym_name');
+        clearKioskGalleryCache();
         set({ user: null });
     },
 
