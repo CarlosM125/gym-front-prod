@@ -206,8 +206,7 @@ function computeLocalOptimisticResult(
         if (daysRemaining === 0) {
             message = '¡Tu membresía vence hoy! — Debes renovar hoy para entrenar';
         } else {
-            const abs = Math.abs(daysRemaining);
-            message = abs === 1 ? 'Membresía vencida — Venció ayer' : `Membresía vencida hace ${abs} días`;
+            message = 'Membresía vencida — Acércate a recepción para renovar';
         }
     } else if (maxEntries != null && entriesUsed >= maxEntries) {
         accessStatus = 'NO_ENTRIES';
@@ -222,7 +221,7 @@ function computeLocalOptimisticResult(
             : `¡Pocos ingresos! Te quedan ${entriesRemaining} ingresos`;
     } else if (daysRemaining <= warningDays) {
         accessStatus = 'EXPIRING_SOON';
-        message = `¡Cerca de caducar! Tu membresía vence en ${daysRemaining} días`;
+        message = '¡Cerca de caducar! Tu membresía está próxima a vencer';
     }
 
     return {
@@ -1121,14 +1120,14 @@ export default function FacialKioskScreen() {
 
     const getLogBadgeLabel = (status: string, days?: number | null, entriesRemaining?: number | null, maxEntries?: number | null) => {
         if (status === 'NO_ENTRIES') return '0 cupos';
-        if (status === 'EXPIRED') return days === 0 ? 'Paga hoy' : days === -1 ? 'Venció ayer' : 'Vencida';
+        if (status === 'EXPIRED') return days === 0 ? 'Paga hoy' : 'Vencida';
         if (status === 'NO_MEMBERSHIP') return 'Sin plan';
         if (maxEntries != null && entriesRemaining != null) {
             return `${entriesRemaining}/${maxEntries} ing.`;
         }
         if (days === 1) return 'Último día';
-        if (status === 'EXPIRING_SOON' && days != null) return `En ${days}d`;
-        if (status === 'ACTIVE') return days != null ? `${days}d` : 'Vigente';
+        if (status === 'EXPIRING_SOON') return 'Por vencer';
+        if (status === 'ACTIVE') return 'Vigente';
         return 'Sin plan';
     };
 
@@ -1700,38 +1699,48 @@ export default function FacialKioskScreen() {
                                             </>
                                         ) : activeResult.daysRemaining != null ? (
                                             <>
-                                                <div style={{ fontSize: '2.05rem', fontWeight: 900, lineHeight: 1.12 }}>
-                                                    {activeResult.daysRemaining > 1
-                                                        ? activeResult.accessStatus === 'EXPIRING_SOON'
-                                                            ? `VENCE EN ${activeResult.daysRemaining} DÍAS`
-                                                            : `TE QUEDAN ${activeResult.daysRemaining} DÍAS`
-                                                        : activeResult.daysRemaining === 1
-                                                        ? 'HOY ES TU ÚLTIMO DÍA'
-                                                        : activeResult.daysRemaining === 0
-                                                        ? 'HOY DEBES RENOVAR'
-                                                        : activeResult.daysRemaining === -1
-                                                        ? 'VENCIÓ AYER'
-                                                        : `VENCIDA HACE ${Math.abs(activeResult.daysRemaining)} DÍAS`}
-                                                </div>
-                                                <div style={{ fontSize: '0.98rem', marginTop: '7px', opacity: 0.94 }}>
-                                                    {activeResult.daysRemaining > 1 ? (
-                                                        <>
-                                                            Próxima fecha de pago: <strong>{formatDateSpanish(activeResult.endDate)}</strong>
-                                                        </>
-                                                    ) : activeResult.daysRemaining === 1 ? (
-                                                        <>
-                                                            Puedes entrenar hoy — tu pago vence mañana (<strong>{formatDateSpanish(activeResult.endDate)}</strong>)
-                                                        </>
-                                                    ) : activeResult.daysRemaining === 0 ? (
-                                                        <>
+                                                {activeResult.daysRemaining > 1 ? (
+                                                    <>
+                                                        <div style={{ fontSize: '0.82rem', fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', opacity: 0.85, marginBottom: '4px' }}>
+                                                            Próxima fecha de pago
+                                                        </div>
+                                                        <div style={{ fontSize: '1.85rem', fontWeight: 900, lineHeight: 1.15 }}>
+                                                            {formatDateSpanish(activeResult.endDate)}
+                                                        </div>
+                                                        <div style={{ fontSize: '0.96rem', marginTop: '7px', opacity: 0.94 }}>
+                                                            {activeResult.accessStatus === 'EXPIRING_SOON'
+                                                                ? 'Tu membresía está próxima a vencer — recuerda renovar a tiempo'
+                                                                : '¡Bienvenido! Disfruta tu entrenamiento'}
+                                                        </div>
+                                                    </>
+                                                ) : activeResult.daysRemaining === 1 ? (
+                                                    <>
+                                                        <div style={{ fontSize: '2.05rem', fontWeight: 900, lineHeight: 1.12 }}>
+                                                            HOY ES TU ÚLTIMO DÍA
+                                                        </div>
+                                                        <div style={{ fontSize: '0.98rem', marginTop: '7px', opacity: 0.94 }}>
+                                                            Puedes entrenar hoy — tu próxima fecha de pago es el <strong>{formatDateSpanish(activeResult.endDate)}</strong>
+                                                        </div>
+                                                    </>
+                                                ) : activeResult.daysRemaining === 0 ? (
+                                                    <>
+                                                        <div style={{ fontSize: '2.05rem', fontWeight: 900, lineHeight: 1.12 }}>
+                                                            HOY DEBES RENOVAR
+                                                        </div>
+                                                        <div style={{ fontSize: '0.98rem', marginTop: '7px', opacity: 0.94 }}>
                                                             Tu mensualidad venció hoy (<strong>{formatDateSpanish(activeResult.endDate)}</strong>) — Renueva en recepción para entrenar
-                                                        </>
-                                                    ) : (
-                                                        <>
+                                                        </div>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <div style={{ fontSize: '2.05rem', fontWeight: 900, lineHeight: 1.12 }}>
+                                                            MEMBRESÍA VENCIDA
+                                                        </div>
+                                                        <div style={{ fontSize: '0.98rem', marginTop: '7px', opacity: 0.94 }}>
                                                             Tu fecha de pago fue el <strong>{formatDateSpanish(activeResult.endDate)}</strong>
-                                                        </>
-                                                    )}
-                                                </div>
+                                                        </div>
+                                                    </>
+                                                )}
                                             </>
                                         ) : (
                                             <div style={{ fontSize: '1.25rem', fontWeight: 700 }}>{activeResult.message}</div>
@@ -1919,7 +1928,7 @@ export default function FacialKioskScreen() {
                                         ● Vigente
                                     </span>
                                     <span style={{ padding: '5px 10px', borderRadius: '999px', fontSize: '0.78rem', fontWeight: 600, backgroundColor: 'rgba(245,158,11,0.18)', color: '#fcd34d', border: '1px solid rgba(245,158,11,0.35)' }}>
-                                        ● ≤ {settings.warningDays} días
+                                        ● Por vencer
                                     </span>
                                     <span style={{ padding: '5px 10px', borderRadius: '999px', fontSize: '0.78rem', fontWeight: 600, backgroundColor: 'rgba(239,68,68,0.18)', color: '#fca5a5', border: '1px solid rgba(239,68,68,0.35)' }}>
                                         ● Vencida

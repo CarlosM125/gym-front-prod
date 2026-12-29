@@ -354,6 +354,10 @@ export default function ClientListScreen() {
             return setEditingCustomer(null); // No changes made
         }
 
+        if (editingCustomer.membershipStatus === 'ACTIVE' && hasDateChanged && !editStartDate.trim()) {
+            return alert("La fecha de inicio de la membresía activa no puede quedar vacía.");
+        }
+
         const birthDateChangedToMinor = editIsMinor && editBirthDate !== (editingCustomer.birthDate || '');
         const minorNeedsRepValidation = editIsMinor && (editBiometricConsent || hasFaceChanged || birthDateChangedToMinor);
         if (minorNeedsRepValidation && !editMinorHasValidRep) {
@@ -416,7 +420,11 @@ export default function ClientListScreen() {
             alert("Actualizado exitosamente");
             fetchCustomersPaged(page, size, debouncedSearch, filterStatus); // Refresh
         } else {
-            alert(useCustomerStore.getState().error || "Hubo un problema al actualizar algunos datos.");
+            alert(
+                (!customerUpdated ? useCustomerStore.getState().error : null) ||
+                (!dateUpdated ? useMembershipStore.getState().error : null) ||
+                "Hubo un problema al actualizar algunos datos."
+            );
         }
     };
 
@@ -757,6 +765,7 @@ export default function ClientListScreen() {
                                     style={{borderColor: 'var(--primary-color)'}}
                                     value={editStartDate}
                                     onChange={e=>setEditStartDate(e.target.value)}
+                                    required
                                     disabled={isSaving}
                                 />
                                 <p style={{fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '-10px', marginBottom: '16px'}}>
