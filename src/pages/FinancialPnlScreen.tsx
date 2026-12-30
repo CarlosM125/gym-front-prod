@@ -31,6 +31,8 @@ interface PnlResponse {
     pnl: {
         membershipRevenue: number;
         membershipCount: number;
+        dailyPassRevenue?: number;
+        dailyPassCount?: number;
         productRevenue: number;
         productUnits: number;
         totalOperatingRevenue: number;
@@ -234,7 +236,7 @@ export default function FinancialPnlScreen() {
                         {fmtMoney(pnl?.totalOperatingRevenue)}
                     </div>
                     <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                        Memb: {fmtMoney(pnl?.membershipRevenue)} • Prod: {fmtMoney(pnl?.productRevenue)}
+                        Memb: {fmtMoney(pnl?.membershipRevenue)} • Diarios: {fmtMoney(pnl?.dailyPassRevenue)} • Prod: {fmtMoney(pnl?.productRevenue)}
                     </div>
                 </div>
 
@@ -289,6 +291,7 @@ export default function FinancialPnlScreen() {
                         <table className="table">
                             <tbody>
                                 <tr><td>(+) Ingresos por Membresías ({pnl?.membershipCount || 0})</td><td style={{ textAlign: 'right', fontWeight: 600 }}>{fmtMoney(pnl?.membershipRevenue)}</td></tr>
+                                <tr><td>(+) Ingresos por Pases Diarios ({pnl?.dailyPassCount || 0} pases)</td><td style={{ textAlign: 'right', fontWeight: 600, color: '#0369a1' }}>{fmtMoney(pnl?.dailyPassRevenue)}</td></tr>
                                 <tr><td>(+) Ventas de Productos ({pnl?.productUnits || 0} unid.)</td><td style={{ textAlign: 'right', fontWeight: 600 }}>{fmtMoney(pnl?.productRevenue)}</td></tr>
                                 <tr style={{ backgroundColor: '#eff6ff', fontWeight: 800 }}>
                                     <td>(=) TOTAL INGRESOS OPERATIVOS</td>
@@ -431,7 +434,7 @@ export default function FinancialPnlScreen() {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         {[
                             { type: 'PNL_SUMMARY', label: 'Resumen Ejecutivo P&L y Conciliación Patrimonial', desc: 'Estado de Resultados completo + Retiros del Propietario' },
-                            { type: 'SALES', label: 'Libro de Ventas e Ingresos (Form. 104 / ATS)', desc: 'Membresías y ventas de productos con cliente y cédula' },
+                            { type: 'SALES', label: 'Libro de Ventas e Ingresos (Form. 104 / ATS)', desc: 'Membresías, pases diarios y ventas de productos con cliente y cédula' },
                             { type: 'PURCHASES_EXPENSES', label: 'Libro de Compras y Gastos Operativos', desc: 'Egresos con proveedor, factura, categoría y grupo contable' },
                             { type: 'PAYROLL_HONORARIOS', label: 'Nómina, IESS, IR y Honorarios (Form. 103 / 107 / RDEP)', desc: 'Roles con IECE/SECAP/IR y facturas de honorarios con retenciones' },
                             { type: 'OWNER_EQUITY', label: 'Libro Patrimonial (Retiros y Aportes del Propietario)', desc: 'Cuenta corriente del propietario separada para cierre contable' },

@@ -16,6 +16,7 @@ import {
     Send,
     X,
     Receipt,
+    Ticket,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiClient } from '../api/client';
@@ -63,10 +64,15 @@ interface CashSummaryData {
     totals: {
         membershipTotal: number;
         membershipCount: number;
+        dailyPassTotal?: number;
+        dailyPassCount?: number;
+        dailyPassSalesCount?: number;
+        cancelledDailyPassSalesCount?: number;
         productTotal: number;
         productUnits: number;
         productSalesCount: number;
         grandTotal: number;
+        totalVisitorsCount?: number;
         cashTotal: number;
         transferTotal: number;
         cardTotal: number;
@@ -133,6 +139,12 @@ interface CashSummaryData {
         paymentMethod: string;
         cancelled: boolean;
     }>;
+    dailyPassBreakdown?: Array<{
+        productName: string;
+        category: string;
+        unitsSold: number;
+        totalAmount: number;
+    }>;
     productBreakdown: Array<{
         productName: string;
         category: string;
@@ -152,6 +164,21 @@ interface CashSummaryData {
         branchName?: string;
         recordedBy?: string;
     }>;
+    dailyPassSaleItems?: Array<{
+        id: number;
+        dateTime: string;
+        productName: string;
+        category?: string;
+        quantity: number;
+        unitPrice: number;
+        totalAmount: number;
+        paymentMethod: string;
+        branchName?: string;
+        customerName?: string;
+        soldBy?: string;
+        notes?: string;
+        cancelled: boolean;
+    }>;
     productSaleItems: Array<{
         id: number;
         dateTime: string;
@@ -170,6 +197,24 @@ interface CashSummaryData {
 }
 
 const fmtMoney = (v?: number) => `$${Number(v || 0).toFixed(2)}`;
+
+const isDailyPassCategory = (category?: string) => {
+    if (!category) return false;
+    const normalized = category
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ');
+    return (
+        normalized === 'pases diarios' ||
+        normalized === 'pase diario' ||
+        normalized === 'diarios' ||
+        normalized === 'diario' ||
+        normalized === 'entradas diarias' ||
+        normalized === 'entrada diaria'
+    );
+};
 
 export default function ProductsCashScreen() {
     const { branches, fetchBranches } = useBranchStore();
@@ -352,6 +397,34 @@ export default function ProductsCashScreen() {
         }
     };
 
+    const handleQuickDailyPass = async (passProduct: ProductItem, method: 'EFECTIVO' | 'TRANSFERENCIA' | 'TARJETA') => {
+        setIsSubmittingSale(true);
+        setSaleToast(null);
+        try {
+            const res = await apiClient.post('/products/sales', {
+                productId: passProduct.id,
+                quantity: 1,
+                paymentMethod: method,
+                branchId: saleBranchId ? Number(saleBranchId) : null,
+                notes: null,
+                saleDate: getLocalTodayIso(),
+            });
+            if (res.data.success) {
+                const sold = res.data.data;
+                setSaleToast(
+                    `✓ Pase Diario registrado: ${sold.productName} (${fmtMoney(sold.totalAmount)} • ${sold.paymentMethod})`
+                );
+                fetchCashSummary();
+            } else {
+                alert(res.data.message || 'No se pudo registrar el pase diario');
+            }
+        } catch (err: unknown) {
+            alert(getCashApiError(err, 'Error al registrar pase diario'));
+        } finally {
+            setIsSubmittingSale(false);
+        }
+    };
+
     const handleCancelSale = async (saleId: number) => {
         if (!confirm('¿Anular esta venta de producto? (Si controla stock, se devolverán las unidades)')) return;
         try {
@@ -380,14 +453,17 @@ export default function ProductsCashScreen() {
     };
 
     const totals = summary?.totals;
+    const dailyPassProducts = products.filter((p) => isDailyPassCategory(p.category));
+    const regularProducts = products.filter((p) => !isDailyPassCategory(p.category));
+    const dailyPassSaleItems = summary?.dailyPassSaleItems || [];
 
     return (
         <div>
             <div className="flex-between" style={{ marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
-                    <h1 className="page-title" style={{ marginBottom: '4px' }}>Productos y Cuadre de Caja</h1>
+                    <h1 className="page-title" style={{ marginBottom: '4px' }}>Pases Diarios, Productos y Caja</h1>
                     <p className="page-subtitle" style={{ margin: 0 }}>
-                        Registra ventas rápidas en recepción y revisa el resumen diario de membresías + productos
+                        Registra pases diarios en 1 clic sin datos del cliente, vende productos y cuadra la caja diaria
                     </p>
                 </div>
                 <button
@@ -464,20 +540,128 @@ export default function ProductsCashScreen() {
                         </div>
                     )}
 
+                    {/* Quick Daily Pass Bar (1-click, no client data required) */}
+                    <div
+                        className="card"
+                        style={{
+                            marginBottom: '16px',
+                            borderLeft: '4px solid #0284c7',
+                            backgroundColor: '#f0f9ff',
+                        }}
+                    >
+                        <div className="flex-between" style={{ marginBottom: dailyPassProducts.length > 0 ? '12px' : 0, flexWrap: 'wrap', gap: '8px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <Ticket size={20} color="#0284c7" />
+                                <div>
+                                    <h3 style={{ margin: 0, fontSize: '1.02rem', color: '#0c4a6e' }}>
+                                        Cobro Rápido de Pases Diarios (Sin datos del cliente)
+                                    </h3>
+                                    <div style={{ fontSize: '0.8rem', color: '#0369a1' }}>
+                                        Hoy: <strong>{totals?.dailyPassCount || 0} pase(s)</strong> •{' '}
+                                        <strong>{fmtMoney(totals?.dailyPassTotal)}</strong> — separado de productos y membresías
+                                    </div>
+                                </div>
+                            </div>
+                            {branches.length > 1 && (
+                                <select
+                                    className="form-input"
+                                    style={{ margin: 0, width: '180px', fontSize: '0.82rem' }}
+                                    value={saleBranchId}
+                                    onChange={(e) => setSaleBranchId(e.target.value)}
+                                >
+                                    {branches.map((b) => (
+                                        <option key={b.id} value={b.id}>{b.name}</option>
+                                    ))}
+                                </select>
+                            )}
+                        </div>
+
+                        {dailyPassProducts.length === 0 ? (
+                            <div style={{ fontSize: '0.84rem', color: '#0369a1', marginTop: '6px' }}>
+                                Crea un ítem en <strong>Ajustes / Admin → Productos</strong> con categoría{' '}
+                                <strong>Pases Diarios</strong> (ej. <em>Pase Diario — $3.00</em>) para cobrarlo aquí en 1 clic.
+                            </div>
+                        ) : (
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '10px' }}>
+                                {dailyPassProducts.map((dp) => (
+                                    <div
+                                        key={dp.id}
+                                        style={{
+                                            backgroundColor: '#ffffff',
+                                            border: selectedProduct?.id === dp.id ? '2px solid #0284c7' : '1px solid #bae6fd',
+                                            borderRadius: '10px',
+                                            padding: '12px',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '10px',
+                                        }}
+                                    >
+                                        <div
+                                            className="flex-between"
+                                            style={{ cursor: 'pointer' }}
+                                            onClick={() => {
+                                                setSelectedProduct(dp);
+                                                setQuantity(1);
+                                            }}
+                                            title="Clic para abrir en Cobro Rápido (varios pases o agregar nota)"
+                                        >
+                                            <div>
+                                                <div style={{ fontWeight: 700, fontSize: '0.96rem', color: '#0f172a' }}>{dp.name}</div>
+                                                <div style={{ fontSize: '0.73rem', color: '#0369a1' }}>Clic para cobrar varios / nota</div>
+                                            </div>
+                                            <span style={{ fontWeight: 900, fontSize: '1.15rem', color: '#0284c7' }}>
+                                                {fmtMoney(dp.price)}
+                                            </span>
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '6px' }}>
+                                            <button
+                                                type="button"
+                                                className="btn-primary"
+                                                disabled={isSubmittingSale}
+                                                style={{ flex: 1, padding: '7px 6px', fontSize: '0.78rem', backgroundColor: '#16a34a', borderColor: '#16a34a' }}
+                                                onClick={() => handleQuickDailyPass(dp, 'EFECTIVO')}
+                                            >
+                                                +1 Efectivo
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn-outline"
+                                                disabled={isSubmittingSale}
+                                                style={{ flex: 1, padding: '7px 6px', fontSize: '0.78rem', borderColor: '#2563eb', color: '#2563eb' }}
+                                                onClick={() => handleQuickDailyPass(dp, 'TRANSFERENCIA')}
+                                            >
+                                                +1 Transf.
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn-outline"
+                                                disabled={isSubmittingSale}
+                                                style={{ padding: '7px 8px', fontSize: '0.78rem', borderColor: '#7c3aed', color: '#7c3aed' }}
+                                                onClick={() => handleQuickDailyPass(dp, 'TARJETA')}
+                                            >
+                                                +1 Tarj.
+                                            </button>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
                     <div className="grid-cols-2" style={{ alignItems: 'start' }}>
                         {/* Left: Product Picker Grid */}
                         <div className="card">
                             <h3 style={{ marginTop: 0, marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                                 <Package size={18} color="var(--primary-color)" /> Selecciona un Producto
                             </h3>
-                            {products.length === 0 ? (
+                            {regularProducts.length === 0 ? (
                                 <p className="text-muted">
                                     No hay productos activos todavía. Un administrador puede crearlos en{' '}
                                     <strong>Ajustes / Admin → Productos</strong> (ej. Botella de Agua, Gatorade, Proteína).
                                 </p>
                             ) : (
                                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px' }}>
-                                    {products.map((p) => {
+                                    {regularProducts.map((p) => {
                                         const isSelected = selectedProduct?.id === p.id;
                                         const outOfStock = p.trackStock && p.stock <= 0;
                                         return (
@@ -609,70 +793,140 @@ export default function ProductsCashScreen() {
                         </div>
                     </div>
 
-                    {/* Today's product sales preview */}
-                    <div className="card" style={{ marginTop: '16px' }}>
-                        <div className="flex-between" style={{ marginBottom: '12px' }}>
-                            <h3 style={{ margin: 0 }}>Ventas de Productos ({fromDate === todayIso && toDate === todayIso ? 'Hoy' : `${fromDate} → ${toDate}`})</h3>
-                            <span style={{ fontWeight: 700, color: '#16a34a' }}>
-                                Total Productos: {fmtMoney(totals?.productTotal)} ({totals?.productUnits || 0} unid.)
-                            </span>
-                        </div>
-                        <div className="table-container">
-                            <table className="table">
-                                <thead>
-                                    <tr>
-                                        <th>Hora</th>
-                                        <th>Producto</th>
-                                        <th>Cant.</th>
-                                        <th>Pago</th>
-                                        <th>Total</th>
-                                        <th>Acción</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {!summary || summary.productSaleItems.length === 0 ? (
+                    {/* Today's Daily Passes & Product Sales previews */}
+                    <div className="grid-cols-2" style={{ marginTop: '16px', alignItems: 'start' }}>
+                        <div className="card" style={{ margin: 0, borderTop: '3px solid #0284c7' }}>
+                            <div className="flex-between" style={{ marginBottom: '12px', flexWrap: 'wrap', gap: '6px' }}>
+                                <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                    <Ticket size={17} color="#0284c7" /> Pases Diarios ({fromDate === todayIso && toDate === todayIso ? 'Hoy' : `${fromDate} → ${toDate}`})
+                                </h3>
+                                <span style={{ fontWeight: 700, color: '#0284c7' }}>
+                                    {fmtMoney(totals?.dailyPassTotal)} ({totals?.dailyPassCount || 0} pases)
+                                </span>
+                            </div>
+                            <div className="table-container">
+                                <table className="table">
+                                    <thead>
                                         <tr>
-                                            <td colSpan={6} style={{ textAlign: 'center' }} className="text-muted">
-                                                Sin ventas de productos en esta fecha.
-                                            </td>
+                                            <th>Hora</th>
+                                            <th>Pase</th>
+                                            <th>Cant.</th>
+                                            <th>Pago</th>
+                                            <th>Total</th>
+                                            <th>Acción</th>
                                         </tr>
-                                    ) : (
-                                        summary.productSaleItems.map((s) => {
-                                            const mb = methodBadge(s.paymentMethod);
-                                            return (
-                                                <tr key={s.id} style={{ opacity: s.cancelled ? 0.45 : 1 }}>
-                                                    <td className="text-muted" style={{ whiteSpace: 'nowrap' }}>{formatDateTime(s.dateTime)}</td>
-                                                    <td>
-                                                        <div style={{ fontWeight: 600, textDecoration: s.cancelled ? 'line-through' : 'none' }}>{s.productName}</div>
-                                                        {s.notes && <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{s.notes}</div>}
-                                                    </td>
-                                                    <td>{s.quantity}</td>
-                                                    <td>
-                                                        <span className="badge" style={{ backgroundColor: mb.bg, color: '#fff', fontSize: '0.75rem' }}>
-                                                            {mb.label}
-                                                        </span>
-                                                    </td>
-                                                    <td style={{ fontWeight: 700, color: s.cancelled ? '#999' : '#16a34a' }}>{fmtMoney(s.totalAmount)}</td>
-                                                    <td>
-                                                        {s.cancelled ? (
-                                                            <span className="badge danger" style={{ fontSize: '0.72rem' }}>Anulada</span>
-                                                        ) : (
-                                                            <button
-                                                                className="btn-outline"
-                                                                style={{ padding: '4px 8px', fontSize: '0.78rem', borderColor: '#dc2626', color: '#dc2626' }}
-                                                                onClick={() => handleCancelSale(s.id)}
-                                                                title="Anular venta"
-                                                            >
-                                                                <Trash2 size={14} />
-                                                            </button>
-                                                        )}
-                                                    </td>
-                                                </tr>
-                                            );
-                                        })
-                                    )}
-                                </tbody>
-                            </table>
+                                    </thead>
+                                    <tbody>
+                                        {dailyPassSaleItems.length === 0 ? (
+                                            <tr>
+                                                <td colSpan={6} style={{ textAlign: 'center' }} className="text-muted">
+                                                    Sin pases diarios registrados en esta fecha.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            dailyPassSaleItems.map((s) => {
+                                                const mb = methodBadge(s.paymentMethod);
+                                                return (
+                                                    <tr key={s.id} style={{ opacity: s.cancelled ? 0.45 : 1 }}>
+                                                        <td className="text-muted" style={{ whiteSpace: 'nowrap' }}>{formatDateTime(s.dateTime)}</td>
+                                                        <td>
+                                                            <div style={{ fontWeight: 600, textDecoration: s.cancelled ? 'line-through' : 'none' }}>{s.productName}</div>
+                                                            {s.notes && <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{s.notes}</div>}
+                                                        </td>
+                                                        <td>{s.quantity}</td>
+                                                        <td>
+                                                            <span className="badge" style={{ backgroundColor: mb.bg, color: '#fff', fontSize: '0.75rem' }}>
+                                                                {mb.label}
+                                                            </span>
+                                                        </td>
+                                                        <td style={{ fontWeight: 700, color: s.cancelled ? '#999' : '#0284c7' }}>{fmtMoney(s.totalAmount)}</td>
+                                                        <td>
+                                                            {s.cancelled ? (
+                                                                <span className="badge danger" style={{ fontSize: '0.72rem' }}>Anulada</span>
+                                                            ) : (
+                                                                <button
+                                                                    className="btn-outline"
+                                                                    style={{ padding: '4px 8px', fontSize: '0.78rem', borderColor: '#dc2626', color: '#dc2626' }}
+                                                                    onClick={() => handleCancelSale(s.id)}
+                                                                    title="Anular pase diario"
+                                                                >
+                                                                    <Trash2 size={14} />
+                                                                </button>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div className="card" style={{ margin: 0 }}>
+                            <div className="flex-between" style={{ marginBottom: '12px', flexWrap: 'wrap', gap: '6px' }}>
+                                <h3 style={{ margin: 0 }}>Ventas de Productos ({fromDate === todayIso && toDate === todayIso ? 'Hoy' : `${fromDate} → ${toDate}`})</h3>
+                                <span style={{ fontWeight: 700, color: '#16a34a' }}>
+                                    {fmtMoney(totals?.productTotal)} ({totals?.productUnits || 0} unid.)
+                                </span>
+                            </div>
+                            <div className="table-container">
+                                <table className="table">
+                                    <thead>
+                                        <tr>
+                                            <th>Hora</th>
+                                            <th>Producto</th>
+                                            <th>Cant.</th>
+                                            <th>Pago</th>
+                                            <th>Total</th>
+                                            <th>Acción</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {!summary || summary.productSaleItems.length === 0 ? (
+                                            <tr>
+                                                <td colSpan={6} style={{ textAlign: 'center' }} className="text-muted">
+                                                    Sin ventas de productos en esta fecha.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            summary.productSaleItems.map((s) => {
+                                                const mb = methodBadge(s.paymentMethod);
+                                                return (
+                                                    <tr key={s.id} style={{ opacity: s.cancelled ? 0.45 : 1 }}>
+                                                        <td className="text-muted" style={{ whiteSpace: 'nowrap' }}>{formatDateTime(s.dateTime)}</td>
+                                                        <td>
+                                                            <div style={{ fontWeight: 600, textDecoration: s.cancelled ? 'line-through' : 'none' }}>{s.productName}</div>
+                                                            {s.notes && <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{s.notes}</div>}
+                                                        </td>
+                                                        <td>{s.quantity}</td>
+                                                        <td>
+                                                            <span className="badge" style={{ backgroundColor: mb.bg, color: '#fff', fontSize: '0.75rem' }}>
+                                                                {mb.label}
+                                                            </span>
+                                                        </td>
+                                                        <td style={{ fontWeight: 700, color: s.cancelled ? '#999' : '#16a34a' }}>{fmtMoney(s.totalAmount)}</td>
+                                                        <td>
+                                                            {s.cancelled ? (
+                                                                <span className="badge danger" style={{ fontSize: '0.72rem' }}>Anulada</span>
+                                                            ) : (
+                                                                <button
+                                                                    className="btn-outline"
+                                                                    style={{ padding: '4px 8px', fontSize: '0.78rem', borderColor: '#dc2626', color: '#dc2626' }}
+                                                                    onClick={() => handleCancelSale(s.id)}
+                                                                    title="Anular venta"
+                                                                >
+                                                                    <Trash2 size={14} />
+                                                                </button>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -767,6 +1021,10 @@ export default function ProductsCashScreen() {
                                 <div style={{ fontSize: '1.2rem', fontWeight: 700, color: '#86efac' }}>{fmtMoney(totals?.membershipTotal)}</div>
                             </div>
                             <div>
+                                <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.65)' }}>Pases Diarios ({totals?.dailyPassCount || 0})</div>
+                                <div style={{ fontSize: '1.2rem', fontWeight: 700, color: '#38bdf8' }}>{fmtMoney(totals?.dailyPassTotal)}</div>
+                            </div>
+                            <div>
                                 <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.65)' }}>Productos ({totals?.productUnits || 0} unid.)</div>
                                 <div style={{ fontSize: '1.2rem', fontWeight: 700, color: '#93c5fd' }}>{fmtMoney(totals?.productTotal)}</div>
                             </div>
@@ -856,6 +1114,58 @@ export default function ProductsCashScreen() {
                             </div>
                         </div>
                     )}
+
+                    {/* Daily Passes Table (separated from Products & Memberships) */}
+                    <div className="card" style={{ marginBottom: '16px', borderLeft: '4px solid #0284c7' }}>
+                        <div className="flex-between" style={{ marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+                            <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                <Ticket size={18} color="#0284c7" /> Pases Diarios ({totals?.dailyPassCount || 0} pases)
+                            </h3>
+                            <strong style={{ color: '#0284c7' }}>{fmtMoney(totals?.dailyPassTotal)}</strong>
+                        </div>
+                        <div className="table-container">
+                            <table className="table">
+                                <thead>
+                                    <tr>
+                                        <th>Fecha</th>
+                                        <th>Pase</th>
+                                        <th>Pago</th>
+                                        <th>Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {dailyPassSaleItems.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={4} style={{ textAlign: 'center' }} className="text-muted">Sin pases diarios en este período.</td>
+                                        </tr>
+                                    ) : (
+                                        dailyPassSaleItems.map((s) => {
+                                            const mb = methodBadge(s.paymentMethod);
+                                            return (
+                                                <tr key={s.id} style={{ opacity: s.cancelled ? 0.45 : 1 }}>
+                                                    <td className="text-muted" style={{ fontSize: '0.8rem', whiteSpace: 'nowrap' }}>{formatDateTime(s.dateTime)}</td>
+                                                    <td>
+                                                        <div style={{ fontWeight: 600, fontSize: '0.88rem', textDecoration: s.cancelled ? 'line-through' : 'none' }}>
+                                                            {s.quantity} × {s.productName}
+                                                        </div>
+                                                        <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                                                            {s.soldBy ? `Por: ${s.soldBy}` : ''}{s.notes ? ` • ${s.notes}` : ''}
+                                                        </div>
+                                                    </td>
+                                                    <td>
+                                                        <span className="badge" style={{ backgroundColor: s.cancelled ? '#991b1b' : mb.bg, color: '#fff', fontSize: '0.72rem' }}>
+                                                            {s.cancelled ? 'Anulada' : mb.label}
+                                                        </span>
+                                                    </td>
+                                                    <td style={{ fontWeight: 700, color: s.cancelled ? '#999' : '#0284c7' }}>{fmtMoney(s.totalAmount)}</td>
+                                                </tr>
+                                            );
+                                        })
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
 
                     {/* Detailed Tables */}
                     <div className="grid-cols-2" style={{ alignItems: 'start' }}>

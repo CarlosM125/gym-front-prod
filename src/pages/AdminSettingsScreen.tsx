@@ -134,6 +134,12 @@ export default function AdminSettingsScreen() {
         }
     };
 
+    const isDailyPassCategory = (cat?: string) => {
+        if (!cat) return false;
+        const n = cat.trim().toLowerCase();
+        return n === 'pases diarios' || n === 'pase diario' || n === 'diarios' || n === 'diario';
+    };
+
     const handleCreateProduct = async () => {
         const parsedPrice = parseMoneyInput(newProdPrice);
         const parsedCost = newProdCost.trim() ? parseMoneyInput(newProdCost) : null;
@@ -573,10 +579,22 @@ export default function AdminSettingsScreen() {
                     <div className="card">
                         <h3 style={{marginTop: 0, marginBottom: '12px'}}>Nuevo Producto</h3>
                         <p className="text-muted" style={{fontSize: '0.86rem', marginTop: 0, marginBottom: '14px'}}>
-                            Crea productos para vender en recepción (agua, bebidas, suplementos, accesorios) y cuadrar la caja diaria.
+                            Crea productos para vender en recepción (agua, bebidas, suplementos, accesorios) o <strong>Pases Diarios</strong> (sin stock ni datos del cliente) para cuadrar la caja y el P&amp;L por separado.
                         </p>
-                        <input className="form-input" placeholder="Nombre (Ej. Botella de Agua 500ml)" value={newProdName} onChange={e => setNewProdName(e.target.value)} />
-                        <select className="form-input" value={newProdCategory} onChange={e => setNewProdCategory(e.target.value)}>
+                        <input className="form-input" placeholder="Nombre (Ej. Botella de Agua 500ml o Pase Diario)" value={newProdName} onChange={e => setNewProdName(e.target.value)} />
+                        <select
+                            className="form-input"
+                            value={newProdCategory}
+                            onChange={e => {
+                                const val = e.target.value;
+                                setNewProdCategory(val);
+                                if (isDailyPassCategory(val)) {
+                                    setNewProdTrackStock(false);
+                                    setNewProdStock('0');
+                                }
+                            }}
+                        >
+                            <option value="Pases Diarios">Pases Diarios (Entrada por día)</option>
                             <option value="Bebidas">Bebidas</option>
                             <option value="Suplementos">Suplementos</option>
                             <option value="Snacks">Snacks</option>
@@ -603,12 +621,20 @@ export default function AdminSettingsScreen() {
                                 onBlur={() => setNewProdCost(prev => formatMoneyOnBlur(prev))}
                             />
                         </div>
-                        <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', cursor: 'pointer'}}>
-                            <input type="checkbox" checked={newProdTrackStock} onChange={e => setNewProdTrackStock(e.target.checked)} />
-                            Controlar stock / inventario disponible
-                        </label>
-                        {newProdTrackStock && (
-                            <input className="form-input" type="number" min={0} placeholder="Stock inicial (unidades)" value={newProdStock} onChange={e => setNewProdStock(e.target.value)} />
+                        {isDailyPassCategory(newProdCategory) ? (
+                            <p style={{fontSize: '0.8rem', color: '#0369a1', backgroundColor: '#f0f9ff', padding: '8px 10px', borderRadius: '6px', marginBottom: '12px'}}>
+                                Los <strong>Pases Diarios</strong> no manejan inventario y aparecen separados en <strong>Productos y Caja</strong>, <strong>Correo de Cierre</strong> y <strong>P&amp;L</strong>.
+                            </p>
+                        ) : (
+                            <>
+                                <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', cursor: 'pointer'}}>
+                                    <input type="checkbox" checked={newProdTrackStock} onChange={e => setNewProdTrackStock(e.target.checked)} />
+                                    Controlar stock / inventario disponible
+                                </label>
+                                {newProdTrackStock && (
+                                    <input className="form-input" type="number" min={0} placeholder="Stock inicial (unidades)" value={newProdStock} onChange={e => setNewProdStock(e.target.value)} />
+                                )}
+                            </>
                         )}
                         <button className="btn-primary" style={{width: '100%'}} onClick={handleCreateProduct}>
                             <Plus size={16} style={{marginRight: '8px'}} /> Registrar Producto
@@ -636,7 +662,17 @@ export default function AdminSettingsScreen() {
                                             <tr key={p.id}>
                                                 <td style={{opacity: p.isActive ? 1 : 0.5}}>
                                                     <div style={{fontWeight: 600, textDecoration: p.isActive ? 'none' : 'line-through'}}>{p.name}</div>
-                                                    <span className="badge dark" style={{marginTop: '4px', fontSize: '0.72rem'}}>{p.category}</span>
+                                                    <span
+                                                        className="badge dark"
+                                                        style={{
+                                                            marginTop: '4px',
+                                                            fontSize: '0.72rem',
+                                                            backgroundColor: isDailyPassCategory(p.category) ? '#0284c7' : undefined,
+                                                            color: isDailyPassCategory(p.category) ? '#fff' : undefined,
+                                                        }}
+                                                    >
+                                                        {p.category}
+                                                    </span>
                                                 </td>
                                                 <td style={{opacity: p.isActive ? 1 : 0.5}}>
                                                     <div style={{color: '#16a34a', fontWeight: 700}}>${Number(p.price).toFixed(2)}</div>
@@ -687,7 +723,20 @@ export default function AdminSettingsScreen() {
                         <label style={{display: 'block', fontSize: '0.85rem', marginBottom: '4px'}}>Nombre</label>
                         <input className="form-input" value={editingProduct.name} onChange={e => setEditingProduct({ ...editingProduct, name: e.target.value })} />
                         <label style={{display: 'block', fontSize: '0.85rem', marginBottom: '4px'}}>Categoría</label>
-                        <select className="form-input" value={editingProduct.category} onChange={e => setEditingProduct({ ...editingProduct, category: e.target.value })}>
+                        <select
+                            className="form-input"
+                            value={editingProduct.category}
+                            onChange={e => {
+                                const val = e.target.value;
+                                setEditingProduct({
+                                    ...editingProduct,
+                                    category: val,
+                                    trackStock: isDailyPassCategory(val) ? false : editingProduct.trackStock,
+                                    stock: isDailyPassCategory(val) ? 0 : editingProduct.stock,
+                                });
+                            }}
+                        >
+                            <option value="Pases Diarios">Pases Diarios (Entrada por día)</option>
                             <option value="Bebidas">Bebidas</option>
                             <option value="Suplementos">Suplementos</option>
                             <option value="Snacks">Snacks</option>
@@ -719,14 +768,22 @@ export default function AdminSettingsScreen() {
                                 />
                             </div>
                         </div>
-                        <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px'}}>
-                            <input type="checkbox" checked={!!editingProduct.trackStock} onChange={e => setEditingProduct({ ...editingProduct, trackStock: e.target.checked })} />
-                            Controlar stock
-                        </label>
-                        {editingProduct.trackStock && (
+                        {isDailyPassCategory(editingProduct.category) ? (
+                            <p style={{fontSize: '0.8rem', color: '#0369a1', backgroundColor: '#f0f9ff', padding: '8px 10px', borderRadius: '6px', marginBottom: '10px'}}>
+                                Los Pases Diarios no manejan stock y se contabilizan por separado de Productos.
+                            </p>
+                        ) : (
                             <>
-                                <label style={{display: 'block', fontSize: '0.85rem', marginBottom: '4px'}}>Stock actual (unidades)</label>
-                                <input className="form-input" type="number" min={0} value={editingProduct.stock ?? 0} onChange={e => setEditingProduct({ ...editingProduct, stock: e.target.value })} />
+                                <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px'}}>
+                                    <input type="checkbox" checked={!!editingProduct.trackStock} onChange={e => setEditingProduct({ ...editingProduct, trackStock: e.target.checked })} />
+                                    Controlar stock
+                                </label>
+                                {editingProduct.trackStock && (
+                                    <>
+                                        <label style={{display: 'block', fontSize: '0.85rem', marginBottom: '4px'}}>Stock actual (unidades)</label>
+                                        <input className="form-input" type="number" min={0} value={editingProduct.stock ?? 0} onChange={e => setEditingProduct({ ...editingProduct, stock: e.target.value })} />
+                                    </>
+                                )}
                             </>
                         )}
                         <div style={{display: 'flex', justifyContent: 'flex-end', gap: '8px'}}>
