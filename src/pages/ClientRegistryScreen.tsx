@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useCustomerStore } from '../store/customerStore';
 import { useBranchStore } from '../store/branchStore';
 import { useMembershipStore } from '../store/membershipStore';
-import { Upload, User, Mail, Calendar, Camera, CheckCircle, AlertTriangle, Loader2, ShieldCheck } from 'lucide-react';
+import { Upload, User, Mail, Calendar, Camera, CheckCircle, AlertTriangle, Loader2, ShieldCheck, Info } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { compressImage } from '../utils/imageCompressor';
 import { extractFaceDescriptorFromFile, serializeDescriptor } from '../utils/faceRecognition';
@@ -12,6 +12,8 @@ import WebcamCaptureModal from '../components/WebcamCaptureModal';
 import PrivacyPolicyModal from '../components/PrivacyPolicyModal';
 import { PRIVACY_POLICY_VERSION } from '../constants/privacyPolicy';
 import { useNavigate } from 'react-router-dom';
+
+const ENROLLMENT_FEE = 10;
 
 export default function ClientRegistryScreen() {
     const { registerCustomer } = useCustomerStore();
@@ -56,6 +58,10 @@ export default function ClientRegistryScreen() {
     const isMinor = calculatedAge !== null && calculatedAge < 18;
     const isMinorValid = !isMinor || (!!legalRepName.trim() && !!legalRepDoc.trim() && legalRepConsent);
     const canCapturePhoto = isMinorValid;
+    const selectedPlanObj = plans.find(p => p.id === selectedPlanId) || null;
+    const totalToCharge = selectedPlanObj
+        ? Math.round((Number(selectedPlanObj.priceAmount) + ENROLLMENT_FEE) * 100) / 100
+        : 0;
 
     const clearBiometricCapture = () => {
         setSelectedImage(null);
@@ -161,14 +167,17 @@ export default function ClientRegistryScreen() {
         });
 
         if (customer) {
-            // 2. Registra la membresía usando los datos de fecha y plan
+            // 2. Registra la membresía sumando $10.00 de inscripción por nuevo cliente
+            const amountWithEnrollment = selectedPlan
+                ? Math.round((Number(selectedPlan.priceAmount) + ENROLLMENT_FEE) * 100) / 100
+                : ENROLLMENT_FEE;
             const memSuccess = await renewMembership({
                 customerId: customer.id,
                 documentId: docId || undefined,
                 customerFullName: fullName,
                 branchId: branchId ? Number(branchId) : undefined,
                 planId: selectedPlanId,
-                amountPaid: selectedPlan ? selectedPlan.priceAmount : 0,
+                amountPaid: amountWithEnrollment,
                 paymentMethod,
                 startDate: transactionDate,
                 consentGiven,
@@ -176,7 +185,7 @@ export default function ClientRegistryScreen() {
             });
 
             if (memSuccess) {
-                alert("Cliente Registrado y Membresía Creada ¡Felicidades!");
+                alert(`Cliente Registrado y Membresía Creada. Total cobrado: $${amountWithEnrollment.toFixed(2)} (incluye $${ENROLLMENT_FEE.toFixed(2)} de inscripción). ¡Felicidades!`);
                 navigate('/clients');
             } else {
                 alert("Cliente registrado, pero hubo un error creando la membresía.");
@@ -370,6 +379,27 @@ export default function ClientRegistryScreen() {
                 <div>
                     <h3 style={{marginBottom: '10px'}}>Detalles del Pago y Membresía</h3>
 
+                    {/* Aviso automático de inscripción de $10 por nueva membresía */}
+                    <div
+                        style={{
+                            marginBottom: '16px',
+                            padding: '12px 14px',
+                            borderRadius: '10px',
+                            backgroundColor: '#eff6ff',
+                            border: '1px solid #93c5fd',
+                            color: '#1e3a8a',
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '10px',
+                            fontSize: '0.88rem',
+                        }}
+                    >
+                        <Info size={18} style={{flexShrink: 0, marginTop: '2px', color: '#2563eb'}} />
+                        <div>
+                            <strong>Inscripción de ${ENROLLMENT_FEE.toFixed(2)}:</strong> Al ser una nueva membresía, se cobrará automáticamente <strong>${ENROLLMENT_FEE.toFixed(2)} de inscripción</strong> adicionales al valor del plan elegido.
+                        </div>
+                    </div>
+
                     <div className="card" style={{marginBottom: '20px'}}>
                         <div style={{marginBottom: '16px'}}>
                             <label style={{display:'block', marginBottom:'8px', fontWeight:'500'}}>Fecha de Registro</label>
@@ -427,6 +457,43 @@ export default function ClientRegistryScreen() {
                             </div>
                         ))}
                     </div>
+
+                    {selectedPlanObj && (
+                        <div
+                            className="card"
+                            style={{
+                                marginTop: '14px',
+                                marginBottom: 0,
+                                backgroundColor: '#f8fafc',
+                                border: '1px solid #cbd5e1',
+                                padding: '14px 16px',
+                            }}
+                        >
+                            <div style={{fontSize: '0.82rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', marginBottom: '8px'}}>
+                                Resumen a Cobrar
+                            </div>
+                            <div className="flex-between" style={{fontSize: '0.9rem', marginBottom: '4px'}}>
+                                <span>Plan ({selectedPlanObj.name})</span>
+                                <span>${Number(selectedPlanObj.priceAmount).toFixed(2)}</span>
+                            </div>
+                            <div className="flex-between" style={{fontSize: '0.9rem', marginBottom: '8px', color: '#1d4ed8'}}>
+                                <span>Inscripción (nueva membresía)</span>
+                                <span>+${ENROLLMENT_FEE.toFixed(2)}</span>
+                            </div>
+                            <div
+                                className="flex-between"
+                                style={{
+                                    borderTop: '1px solid #cbd5e1',
+                                    paddingTop: '8px',
+                                    fontSize: '1.08rem',
+                                    fontWeight: 800,
+                                }}
+                            >
+                                <span>Total a cobrar</span>
+                                <span style={{color: '#16a34a'}}>${totalToCharge.toFixed(2)}</span>
+                            </div>
+                        </div>
+                    )}
                 </div>
             </div>
 
@@ -466,7 +533,11 @@ export default function ClientRegistryScreen() {
                     disabled={submitDisabled}
                     style={{ opacity: submitDisabled ? 0.6 : 1 }}
                 >
-                    {isSubmitting || isLoading ? 'Guardando...' : 'Crear Membresía y Cliente'}
+                    {isSubmitting || isLoading
+                        ? 'Guardando...'
+                        : selectedPlanObj
+                            ? `Crear Membresía y Cobrar $${totalToCharge.toFixed(2)}`
+                            : 'Crear Membresía y Cliente'}
                 </button>
             </div>
 
