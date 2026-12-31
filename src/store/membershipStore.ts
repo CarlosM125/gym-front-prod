@@ -28,6 +28,9 @@ export interface CustomerHistory {
     paymentMethod?: string;
     recordedBy?: string;
     branchName: string;
+    cancelled?: boolean;
+    cancelReason?: string;
+    cancelledBy?: string;
 }
 
 export interface MembershipPlan {

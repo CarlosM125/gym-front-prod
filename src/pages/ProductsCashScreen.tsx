@@ -64,6 +64,7 @@ interface CashSummaryData {
     totals: {
         membershipTotal: number;
         membershipCount: number;
+        cancelledMembershipCount?: number;
         dailyPassTotal?: number;
         dailyPassCount?: number;
         dailyPassSalesCount?: number;
@@ -163,6 +164,9 @@ interface CashSummaryData {
         paymentMethod: string;
         branchName?: string;
         recordedBy?: string;
+        cancelled?: boolean;
+        cancelReason?: string;
+        cancelledBy?: string;
     }>;
     dailyPassSaleItems?: Array<{
         id: number;
@@ -435,6 +439,28 @@ export default function ProductsCashScreen() {
             }
         } catch {
             alert('No se pudo anular la venta');
+        }
+    };
+
+    const handleCancelMembershipTx = async (txId: number, customerName: string, amount: number) => {
+        const reason = prompt(
+            `¿Anular el cobro de membresía de ${customerName} por ${fmtMoney(amount)}?\n\n` +
+            'Esto lo restará de Caja, P&L y reportes (la membresía actual del cliente NO se borra).\n' +
+            'Escribe el motivo obligatorio de la anulación:'
+        );
+        if (reason === null) return;
+        if (!reason.trim()) {
+            return alert('Debes escribir un motivo para anular el cobro.');
+        }
+        try {
+            const res = await apiClient.put(`/memberships/transactions/${txId}/cancel`, { reason: reason.trim() });
+            if (res.data.success) {
+                fetchCashSummary();
+            } else {
+                alert(res.data.message || 'No se pudo anular el cobro');
+            }
+        } catch (err: unknown) {
+            alert(getCashApiError(err, 'No se pudo anular el cobro de membresía'));
         }
     };
 
@@ -1172,7 +1198,7 @@ export default function ProductsCashScreen() {
                         {/* Memberships Table */}
                         <div className="card">
                             <div className="flex-between" style={{ marginBottom: '12px' }}>
-                                <h3 style={{ margin: 0 }}>Cobros de Membresías ({summary?.membershipItems.length || 0})</h3>
+                                <h3 style={{ margin: 0 }}>Cobros de Membresías ({totals?.membershipCount || 0})</h3>
                                 <strong style={{ color: '#16a34a' }}>{fmtMoney(totals?.membershipTotal)}</strong>
                             </div>
                             <div className="table-container">
@@ -1183,32 +1209,59 @@ export default function ProductsCashScreen() {
                                             <th>Cliente / Plan</th>
                                             <th>Pago</th>
                                             <th>Monto</th>
+                                            {isAdmin && <th>Acción</th>}
                                         </tr>
                                     </thead>
                                     <tbody>
                                         {!summary || summary.membershipItems.length === 0 ? (
                                             <tr>
-                                                <td colSpan={4} style={{ textAlign: 'center' }} className="text-muted">Sin cobros de membresías.</td>
+                                                <td colSpan={isAdmin ? 5 : 4} style={{ textAlign: 'center' }} className="text-muted">Sin cobros de membresías.</td>
                                             </tr>
                                         ) : (
                                             summary.membershipItems.map((m) => {
                                                 const mb = methodBadge(m.paymentMethod);
                                                 return (
-                                                    <tr key={m.id}>
+                                                    <tr key={m.id} style={{ opacity: m.cancelled ? 0.5 : 1 }}>
                                                         <td className="text-muted" style={{ fontSize: '0.8rem', whiteSpace: 'nowrap' }}>{formatDateTime(m.dateTime)}</td>
                                                         <td>
-                                                            <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{m.customerName}</div>
+                                                            <div style={{ fontWeight: 600, fontSize: '0.88rem', textDecoration: m.cancelled ? 'line-through' : 'none' }}>
+                                                                {m.customerName}
+                                                            </div>
                                                             <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                                                                 {m.planName}
                                                                 {m.startDateDiffers && m.membershipStartDate && (
                                                                     <span style={{ color: '#d97706', fontWeight: 600 }}> • Inicio: {m.membershipStartDate}</span>
                                                                 )}
                                                             </div>
+                                                            {m.cancelled && m.cancelReason && (
+                                                                <div style={{ fontSize: '0.73rem', color: '#991b1b', fontStyle: 'italic' }}>
+                                                                    Motivo: {m.cancelReason}
+                                                                </div>
+                                                            )}
                                                         </td>
                                                         <td>
-                                                            <span className="badge" style={{ backgroundColor: mb.bg, color: '#fff', fontSize: '0.72rem' }}>{mb.label}</span>
+                                                            <span className="badge" style={{ backgroundColor: m.cancelled ? '#991b1b' : mb.bg, color: '#fff', fontSize: '0.72rem' }}>
+                                                                {m.cancelled ? 'Anulada' : mb.label}
+                                                            </span>
                                                         </td>
-                                                        <td style={{ fontWeight: 700, color: '#16a34a' }}>{fmtMoney(m.amountPaid)}</td>
+                                                        <td style={{ fontWeight: 700, color: m.cancelled ? '#999' : '#16a34a', textDecoration: m.cancelled ? 'line-through' : 'none' }}>
+                                                            {fmtMoney(m.amountPaid)}
+                                                        </td>
+                                                        {isAdmin && (
+                                                            <td>
+                                                                {!m.cancelled && (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-outline"
+                                                                        style={{ padding: '4px 8px', fontSize: '0.76rem', borderColor: '#dc2626', color: '#dc2626' }}
+                                                                        onClick={() => handleCancelMembershipTx(m.id, m.customerName, m.amountPaid)}
+                                                                        title="Anular cobro erróneo de membresía (solo Admin)"
+                                                                    >
+                                                                        <Trash2 size={14} />
+                                                                    </button>
+                                                                )}
+                                                            </td>
+                                                        )}
                                                     </tr>
                                                 );
                                             })

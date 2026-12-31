@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useBranchStore } from '../store/branchStore';
 import { useMembershipStore } from '../store/membershipStore';
-import { useCustomerStore } from '../store/customerStore';
+import { useCustomerStore, Customer } from '../store/customerStore';
 import { useSearchParams } from 'react-router-dom';
-import { Search, CheckCircle, ShieldCheck } from 'lucide-react';
+import { Search, CheckCircle, ShieldCheck, AlertTriangle, Calendar } from 'lucide-react';
 import { getLocalTodayIso } from '../utils/dateUtils';
 import { formatPlanDuration } from '../utils/planUtils';
 import PrivacyPolicyModal from '../components/PrivacyPolicyModal';
@@ -27,6 +27,47 @@ export default function MembershipPOSScreen() {
     const [consentGiven, setConsentGiven] = useState(false);
     const [showPrivacyModal, setShowPrivacyModal] = useState(false);
 
+    const todayIso = getLocalTodayIso();
+
+    // Cliente seleccionado (por buscador, URL o cédula escrita manualmente)
+    const matchedCustomer: Customer | undefined = docId.trim()
+        ? customers.find(c => c.documentId === docId.trim())
+        : undefined;
+
+    const isCustomerCurrentlyActive = (() => {
+        if (!matchedCustomer || matchedCustomer.membershipStatus !== 'ACTIVE' || !matchedCustomer.currentEndDate) {
+            return false;
+        }
+        const entriesExhausted =
+            matchedCustomer.currentMaxEntries != null &&
+            (matchedCustomer.currentEntriesUsed ?? 0) >= matchedCustomer.currentMaxEntries;
+        return matchedCustomer.currentEndDate > todayIso && !entriesExhausted;
+    })();
+
+    const minRenewalDate = isCustomerCurrentlyActive && matchedCustomer?.currentEndDate
+        ? matchedCustomer.currentEndDate
+        : undefined;
+
+    const isDateBeforeActiveEnd = Boolean(minRenewalDate && transactionDate && transactionDate < minRenewalDate);
+
+    // Calcular fecha de vencimiento estimada para vista previa
+    const selectedPlanObj = planId ? plans.find(p => p.id === Number(planId)) : undefined;
+    const estimatedEndDate = (() => {
+        if (!transactionDate || !selectedPlanObj) return null;
+        const parts = transactionDate.split('-').map(Number);
+        if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+        const d = new Date(parts[0], parts[1] - 1, parts[2]);
+        if (selectedPlanObj.durationUnit === 'DAYS') {
+            d.setDate(d.getDate() + (selectedPlanObj.durationDays || 30));
+        } else {
+            d.setMonth(d.getMonth() + (selectedPlanObj.durationMonths || 1));
+        }
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        return `${yyyy}-${mm}-${dd}`;
+    })();
+
     useEffect(() => { 
         fetchBranches();
         fetchPlans();
@@ -39,15 +80,27 @@ export default function MembershipPOSScreen() {
         if (doc) {
             setSearchQuery(doc);
             setDocId(doc);
-            // We rely on fetchCustomers to populate the customer list, then we can match it
-            const matchedCustomer = customers.find(c => c.documentId === doc);
-            if (matchedCustomer) {
-                setCustomerName(matchedCustomer.fullName);
-                setSearchQuery(`${matchedCustomer.documentId} - ${matchedCustomer.fullName}`);
-                if (matchedCustomer.homeBranchId) setBranchId(matchedCustomer.homeBranchId.toString());
+            const found = customers.find(c => c.documentId === doc);
+            if (found) {
+                setCustomerName(found.fullName);
+                setSearchQuery(`${found.documentId} - ${found.fullName}`);
+                if (found.homeBranchId) setBranchId(found.homeBranchId.toString());
+                const entriesExhausted =
+                    found.currentMaxEntries != null &&
+                    (found.currentEntriesUsed ?? 0) >= found.currentMaxEntries;
+                if (found.membershipStatus === 'ACTIVE' && found.currentEndDate && found.currentEndDate > todayIso && !entriesExhausted) {
+                    setTransactionDate(found.currentEndDate);
+                }
             }
         }
-    }, [searchParams, customers]);
+    }, [searchParams, customers, todayIso]);
+
+    // Si se selecciona un cliente con membresía vigente y la fecha actual es anterior a su fin, ajustarla automáticamente
+    useEffect(() => {
+        if (minRenewalDate) {
+            setTransactionDate(prev => (!prev || prev < minRenewalDate ? minRenewalDate : prev));
+        }
+    }, [minRenewalDate]);
 
     const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         setSearchQuery(e.target.value);
@@ -57,14 +110,23 @@ export default function MembershipPOSScreen() {
             setDocId("");
             setCustomerName("");
             setConsentGiven(false);
+            setTransactionDate(getLocalTodayIso());
         }
     };
 
-    const selectCustomer = (c: any) => {
+    const selectCustomer = (c: Customer) => {
         setDocId(c.documentId);
         setCustomerName(c.fullName);
         setSearchQuery(`${c.documentId} - ${c.fullName}`);
         if (c.homeBranchId) setBranchId(c.homeBranchId.toString());
+        const entriesExhausted =
+            c.currentMaxEntries != null &&
+            (c.currentEntriesUsed ?? 0) >= c.currentMaxEntries;
+        if (c.membershipStatus === 'ACTIVE' && c.currentEndDate && c.currentEndDate > todayIso && !entriesExhausted) {
+            setTransactionDate(c.currentEndDate);
+        } else {
+            setTransactionDate(getLocalTodayIso());
+        }
         setConsentGiven(false);
         setShowDropdown(false);
     };
@@ -78,6 +140,13 @@ export default function MembershipPOSScreen() {
 
     const handlePayment = async () => {
         if (!customerName || !docId || !branchId || !planId) return alert("Nombre, Cédula, Sucursal y Plan son obligatorios");
+        if (!transactionDate) return alert("Selecciona una fecha de inicio válida para la membresía.");
+        if (minRenewalDate && transactionDate < minRenewalDate) {
+            return alert(
+                `Este cliente tiene una membresía activa vigente hasta el ${minRenewalDate}. ` +
+                `Para renovar anticipadamente, la fecha de inicio debe ser igual o posterior al ${minRenewalDate}.`
+            );
+        }
         if (!consentGiven) return alert("Debe aceptar la política de privacidad LOPDP");
         
         const selectedPlan = plans.find(p => p.id === Number(planId));
@@ -96,7 +165,11 @@ export default function MembershipPOSScreen() {
 
         const success = await renewMembership(payload);
         if (success) {
-            alert("Membresía Registrada Correctamente.");
+            alert(
+                minRenewalDate
+                    ? `Renovación anticipada registrada correctamente (inicia el ${transactionDate}).`
+                    : "Membresía Registrada Correctamente."
+            );
             setDocId(""); 
             setPlanId(""); 
             setCustomerName(""); 
@@ -105,6 +178,9 @@ export default function MembershipPOSScreen() {
             setPaymentMethod('EFECTIVO');
             setTransactionDate(getLocalTodayIso());
             setConsentGiven(false);
+            fetchCustomers();
+        } else {
+            alert(useMembershipStore.getState().error || "No se pudo registrar la renovación.");
         }
     };
 
@@ -176,6 +252,35 @@ export default function MembershipPOSScreen() {
                         )}
                     </div>
                     
+                    {isCustomerCurrentlyActive && matchedCustomer && (
+                        <div
+                            style={{
+                                marginBottom: '16px',
+                                padding: '12px 14px',
+                                borderRadius: '10px',
+                                backgroundColor: '#fffbeb',
+                                border: '1px solid #f59e0b',
+                                color: '#92400e',
+                                display: 'flex',
+                                alignItems: 'flex-start',
+                                gap: '10px',
+                                fontSize: '0.86rem',
+                                lineHeight: 1.45,
+                            }}
+                        >
+                            <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px', color: '#d97706' }} />
+                            <div>
+                                <div style={{ fontWeight: 700, marginBottom: '3px' }}>
+                                    Membresía actualmente activa hasta el {matchedCustomer.currentEndDate}
+                                </div>
+                                <div>
+                                    No se puede renovar en fechas anteriores al vencimiento. Si el cliente desea pagar por adelantado, la fecha de inicio se ajustó automáticamente al{' '}
+                                    <strong>{matchedCustomer.currentEndDate}</strong> (cuando finaliza su plan actual: <em>{matchedCustomer.currentPlanName || 'Membresía'}</em>).
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
                     <div style={{display: 'flex', gap: '16px', marginBottom: '16px'}}>
                         <div style={{flex: 1}}>
                             <label style={{display:'block', marginBottom:'8px', fontWeight:'500'}}>Documento *</label>
@@ -210,13 +315,33 @@ export default function MembershipPOSScreen() {
                     <h3 style={{marginBottom: '10px'}}>Detalles de Registro</h3>
                     <div className="card" style={{minHeight: '200px'}}>
                         <div style={{marginBottom: '1rem'}}>
-                            <label style={{display:'block', marginBottom:'8px', fontWeight:'500'}}>Fecha de Membresía</label>
+                            <label style={{display:'block', marginBottom:'8px', fontWeight:'500'}}>
+                                {minRenewalDate ? 'Fecha de Inicio (Renovación Anticipada)' : 'Fecha de Inicio de Membresía'}
+                            </label>
                             <input 
                                 type="date"
                                 className="form-input" 
+                                style={{
+                                    borderColor: isDateBeforeActiveEnd ? '#dc2626' : minRenewalDate ? '#d97706' : undefined,
+                                    marginBottom: (isDateBeforeActiveEnd || estimatedEndDate || minRenewalDate) ? '6px' : undefined,
+                                }}
                                 value={transactionDate} 
+                                min={minRenewalDate}
                                 onChange={e=>setTransactionDate(e.target.value)}
                             />
+                            {isDateBeforeActiveEnd && (
+                                <div style={{ fontSize: '0.8rem', color: '#dc2626', fontWeight: 600 }}>
+                                    La fecha debe ser igual o posterior al {minRenewalDate} (fin de la membresía activa).
+                                </div>
+                            )}
+                            {!isDateBeforeActiveEnd && estimatedEndDate && (
+                                <div style={{ fontSize: '0.8rem', color: '#166534', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                    <Calendar size={13} />
+                                    <span>
+                                        Nueva vigencia: <strong>{transactionDate}</strong> → <strong>{estimatedEndDate}</strong>
+                                    </span>
+                                </div>
+                            )}
                         </div>
                         
                         <div style={{marginBottom: '1rem'}}>
@@ -286,10 +411,14 @@ export default function MembershipPOSScreen() {
                             <button 
                                 className="btn-primary" 
                                 onClick={handlePayment} 
-                                disabled={isLoading || !customerName || !docId || !branchId || !planId || !consentGiven}
-                                style={{ opacity: (!customerName || !docId || !branchId || !planId || !consentGiven) ? 0.6 : 1 }}
+                                disabled={isLoading || !customerName || !docId || !branchId || !planId || !consentGiven || !transactionDate || isDateBeforeActiveEnd}
+                                style={{ opacity: (!customerName || !docId || !branchId || !planId || !consentGiven || !transactionDate || isDateBeforeActiveEnd) ? 0.6 : 1 }}
                             >
-                                {isLoading ? 'Procesando...' : 'Registrar Membresía'}
+                                {isLoading
+                                    ? 'Procesando...'
+                                    : minRenewalDate
+                                        ? `Registrar Renovación (Inicia ${transactionDate})`
+                                        : 'Registrar Membresía'}
                             </button>
                         </div>
                     </div>

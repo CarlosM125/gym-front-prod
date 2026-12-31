@@ -909,14 +909,26 @@ export default function ClientListScreen() {
                                                     <div style={{fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '4px'}}>
                                                         {formattedDate}
                                                     </div>
-                                                    <div className="card" style={{margin: 0, padding: '12px', backgroundColor: 'var(--bg-color)', border: '1px solid var(--border-color)'}}>
+                                                    <div className="card" style={{margin: 0, padding: '12px', backgroundColor: 'var(--bg-color)', border: '1px solid var(--border-color)', opacity: h.cancelled ? 0.55 : 1}}>
                                                         <div className="flex-between">
-                                                            <strong style={{color: 'var(--text-main)'}}>{h.planName}</strong>
-                                                            <span style={{fontWeight: 600, color: '#16a34a'}}>${h.amountPaid}</span>
+                                                            <strong style={{color: 'var(--text-main)', textDecoration: h.cancelled ? 'line-through' : 'none'}}>
+                                                                {h.planName}
+                                                            </strong>
+                                                            <div style={{display: 'flex', alignItems: 'center', gap: '6px'}}>
+                                                                {h.cancelled && <span className="badge danger" style={{fontSize: '0.7rem'}}>Anulado</span>}
+                                                                <span style={{fontWeight: 600, color: h.cancelled ? '#999' : '#16a34a', textDecoration: h.cancelled ? 'line-through' : 'none'}}>
+                                                                    ${h.amountPaid}
+                                                                </span>
+                                                            </div>
                                                         </div>
                                                         <div style={{fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '4px'}}>
                                                             Sucursal: {h.branchName} • Pago: {h.paymentMethod || 'EFECTIVO'}
                                                         </div>
+                                                        {h.cancelled && h.cancelReason && (
+                                                            <div style={{fontSize: '0.76rem', color: '#991b1b', marginTop: '4px', fontStyle: 'italic'}}>
+                                                                Motivo anulación: {h.cancelReason}
+                                                            </div>
+                                                        )}
                                                     </div>
 
                                                     {showGap && (
